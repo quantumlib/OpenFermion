@@ -109,32 +109,74 @@ class PhaseFitEstimator(_VPEEstimator):
         times = numpy.linspace(0, maxtime, numsteps)
         return times
 
-    def get_amplitudes(self, phase_function: numpy.ndarray) -> numpy.ndarray:
+    def _resolve_times(
+        self,
+        phase_function: numpy.ndarray,
+        times: Optional[numpy.ndarray] = None,
+        safe: Optional[bool] = None,
+    ) -> numpy.ndarray:
+        """Resolves simulation times matching the provided phase function."""
+        if times is not None:
+            resolved = numpy.asarray(times)
+        elif safe is not None:
+            resolved = self.get_simulation_points(safe=safe)
+        else:
+            # Match get_simulation_points(safe=False) when len(evals) points are supplied.
+            resolved = self.get_simulation_points(safe=len(phase_function) != len(self.evals))
+        if resolved.shape[0] != len(phase_function):
+            raise ValueError(
+                f'Expected phase_function of length {resolved.shape[0]} to match '
+                f'simulation times, got {len(phase_function)}.'
+            )
+        return resolved
+
+    def get_amplitudes(
+        self,
+        phase_function: numpy.ndarray,
+        times: Optional[numpy.ndarray] = None,
+        safe: Optional[bool] = None,
+    ) -> numpy.ndarray:
         """Fits the amplitudes in the phase function to the input signal data.
 
         Arguments:
             phase_function [numpy.ndarray] -- Phase function input
+            times [Optional[numpy.ndarray]] -- Simulation times corresponding to
+                `phase_function`. When omitted, inferred from `safe` or matched to
+                `len(phase_function)` (`safe=False` when equal to `len(self.evals)`).
+            safe [Optional[bool]] -- Whether `phase_function` was sampled using
+                `get_simulation_points(safe=safe)`. Ignored if `times` is provided.
 
         Returns:
             amplitudes [numpy.ndarray] -- Fitted estimates of the amplitudes
                 of the given frequencies (in the same order as in self.energies)
         """
-        times = self.get_simulation_points()
-        phase_function_shifted = numpy.array(phase_function) * numpy.exp(1j * times * self.ref_eval)
-        amplitudes = fit_known_frequencies(phase_function_shifted, times, self.evals)
+        resolved_times = self._resolve_times(phase_function, times=times, safe=safe)
+        phase_function_shifted = numpy.array(phase_function) * numpy.exp(
+            1j * resolved_times * self.ref_eval
+        )
+        amplitudes = fit_known_frequencies(phase_function_shifted, resolved_times, self.evals)
         return amplitudes
 
-    def get_expectation_value(self, phase_function: numpy.ndarray) -> numpy.ndarray:
+    def get_expectation_value(
+        self,
+        phase_function: numpy.ndarray,
+        times: Optional[numpy.ndarray] = None,
+        safe: Optional[bool] = None,
+    ) -> numpy.ndarray:
         """Estates expectation values via amplitude fitting of known frequencies
 
         Arguments:
             phase_function [numpy.ndarray] -- The phase function obtained in
                 experiment
+            times [Optional[numpy.ndarray]] -- Simulation times corresponding to
+                `phase_function`. Passed through to `get_amplitudes`.
+            safe [Optional[bool]] -- Sampling mode passed to `get_simulation_points`
+                when `times` is omitted.
 
         Returns:
             expectation_value [float] -- the estimated expectation value
         """
-        amplitudes = self.get_amplitudes(phase_function)
+        amplitudes = self.get_amplitudes(phase_function, times=times, safe=safe)
         expectation_value = numpy.dot(numpy.abs(amplitudes), self.evals) / numpy.sum(
             numpy.abs(amplitudes)
         )
