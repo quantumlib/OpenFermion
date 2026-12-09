@@ -11,6 +11,7 @@
 #   limitations under the License.
 """QubitOperator stores a sum of Pauli operators acting on qubits."""
 
+from operator import itemgetter
 import numpy
 
 from openfermion.ops.operators.symbolic_operator import SymbolicOperator
@@ -113,33 +114,88 @@ class QubitOperator(SymbolicOperator):
         else:
             self /= norm
 
+    def __imul__(self, multiplier):
+        """Fast in-place multiply for QubitOperator using two-pointer merge of sorted terms."""
+        if type(multiplier) is not type(self):
+            return super().__imul__(multiplier)
+
+        products = _PAULI_OPERATOR_PRODUCTS
+        result_terms = {}
+        right_items = list(multiplier.terms.items())
+        for left_term, left_coeff in self.terms.items():
+            n_left = len(left_term)
+            for right_term, right_coeff in right_items:
+                coeff = left_coeff * right_coeff
+                n_right = len(right_term)
+                if not n_left:
+                    new_term = right_term
+                elif not n_right:
+                    new_term = left_term
+                else:
+                    i = 0
+                    j = 0
+                    merged = []
+                    append = merged.append
+                    while i < n_left and j < n_right:
+                        lf = left_term[i]
+                        rf = right_term[j]
+                        li = lf[0]
+                        ri = rf[0]
+                        if li < ri:
+                            append(lf)
+                            i += 1
+                        elif ri < li:
+                            append(rf)
+                            j += 1
+                        else:
+                            la = lf[1]
+                            ra = rf[1]
+                            if la != ra:
+                                c_prod, new_act = products[(la, ra)]
+                                coeff *= c_prod
+                                if new_act != 'I':
+                                    append((li, new_act))
+                            i += 1
+                            j += 1
+                    if i < n_left:
+                        merged.extend(left_term[i:])
+                    elif j < n_right:
+                        merged.extend(right_term[j:])
+                    new_term = tuple(merged)
+
+                if new_term in result_terms:
+                    result_terms[new_term] += coeff
+                else:
+                    result_terms[new_term] = coeff
+        self.terms = result_terms
+        return self
+
     def _simplify(self, term, coefficient=1.0):
         """Simplify a term using commutator and anti-commutator relations."""
         if not term:
             return coefficient, term
 
-        term = sorted(term, key=lambda factor: factor[0])
+        term = sorted(term, key=itemgetter(0))
+        products = _PAULI_OPERATOR_PRODUCTS
 
         new_term = []
-        left_factor = term[0]
-        for right_factor in term[1:]:
-            left_index, left_action = left_factor
-            right_index, right_action = right_factor
-
-            # Still on the same qubit, keep simplifying.
+        append = new_term.append
+        left_index, left_action = term[0]
+        for right_index, right_action in term[1:]:
             if left_index == right_index:
-                new_coefficient, new_action = _PAULI_OPERATOR_PRODUCTS[left_action, right_action]
-                left_factor = (left_index, new_action)
-                coefficient *= new_coefficient
-
-            # Reached different qubit, save result and re-initialize.
+                if left_action == right_action:
+                    left_action = 'I'
+                elif left_action == 'I':
+                    left_action = right_action
+                else:
+                    new_coefficient, left_action = products[(left_action, right_action)]
+                    coefficient *= new_coefficient
             else:
                 if left_action != 'I':
-                    new_term.append(left_factor)
-                left_factor = right_factor
+                    append((left_index, left_action))
+                left_index, left_action = right_index, right_action
 
-        # Save result of final iteration.
-        if left_factor[1] != 'I':
-            new_term.append(left_factor)
+        if left_action != 'I':
+            append((left_index, left_action))
 
         return coefficient, tuple(new_term)
