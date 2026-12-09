@@ -167,12 +167,32 @@ def _bravyi_kitaev_fermion_operator(operator, n_qubits):
     if n_qubits < N:
         raise ValueError('Invalid number of qubits specified.')
 
-    # Compute transformed operator.
-    transformed_terms = (
-        _transform_operator_term(term=term, coefficient=operator.terms[term], n_qubits=n_qubits)
-        for term in operator.terms
-    )
-    return inline_sum(summands=transformed_terms, seed=QubitOperator())
+    # Cache the at-most 2*n_qubits transformed ladder operators and accumulate
+    # directly into a single QubitOperator terms dict.
+    ladder_cache = {}
+    result_terms = {}
+    for term, coefficient in operator.terms.items():
+        if not term:
+            result_terms[()] = result_terms.get((), 0.0) + coefficient
+            continue
+        acc = QubitOperator()
+        acc.terms = {(): coefficient}
+        for ladder_operator in term:
+            op = ladder_cache.get(ladder_operator)
+            if op is None:
+                op = _transform_ladder_operator(ladder_operator, n_qubits)
+                ladder_cache[ladder_operator] = op
+            acc *= op
+        for q_term, q_coeff in acc.terms.items():
+            if q_term in result_terms:
+                result_terms[q_term] += q_coeff
+            else:
+                result_terms[q_term] = q_coeff
+
+    result = QubitOperator()
+    result.terms = result_terms
+    result.compress()
+    return result
 
 
 def _transform_ladder_operator(ladder_operator, n_qubits):
