@@ -31,6 +31,13 @@ def get_chemist_two_body_coefficients(two_body_coefficients, spin_basis=True):
     In the process of performing this conversion, constants and one-body
     terms come out, which will be returned as well.
 
+    The same two-body operator can be stored in $h_{pqrs}$ under several
+    index orders, because swapping the two creation operators or the two
+    annihilation operators only flips the sign of a term. The result does not
+    depend on which index orders the input uses, so tensors made by
+    `get_interaction_operator` (which stores each term in one index order) are
+    handled correctly.
+
     Args:
         two_body_coefficients (ndarray): an N x N x N x N
             numpy array giving the $h_{pqrs}$ tensor.
@@ -44,51 +51,44 @@ def get_chemist_two_body_coefficients(two_body_coefficients, spin_basis=True):
             giving the $g_{pqrs}$ tensor in chemist notation.
 
     Raises:
-        ValueError: Input two-body tensor is not spin-symmetric. The LOW_RANK
-            decomposition requires a spin-symmetric interaction when
-            spin_basis=True. A spin-symmetric interaction satisfies
-            h[p,q,r,s] == h[p+1,q+1,r+1,s+1] for all even p, q, r, s
-            (i.e., the same coefficient for alpha and beta spin channels).
-            Consider passing spin_basis=False if your Hamiltonian is not
-            spin-symmetric.
+        ValueError: Input two-body tensor is not spin-symmetric. When
+            spin_basis=True, the two-body operator must be spin-independent,
+            meaning it can be written as
+            $\sum_{pqrs} g_{pqrs} \sum_{\sigma \tau}
+            a^\dagger_{p\sigma} a_{q\sigma} a^\dagger_{r\tau} a_{s\tau}$
+            plus one-body terms. Interactions that depend on spin, such as
+            a spin-flip term on its own, cannot be written this way.
+            (spin_basis=False reads the tensor as a spatial-orbital tensor,
+            so it is not a workaround for such interactions.)
     """
     # Initialize.
     n_orbitals = two_body_coefficients.shape[0]
-    chemist_two_body_coefficients = numpy.transpose(two_body_coefficients, [0, 3, 1, 2])
 
-    # If the specification was in spin-orbitals, chop down to spatial orbitals
-    # assuming a spin-symmetric interaction.
     if spin_basis:
+        # Reduce to spatial orbitals, then check that the spatial tensor
+        # reproduces the input operator exactly, so that no terms are dropped.
         n_orbitals = n_orbitals // 2
-        alpha_indices = list(range(0, n_orbitals * 2, 2))
-        beta_indices = list(range(1, n_orbitals * 2, 2))
-        # Extract the αα→ββ block, which is the only block used by the
-        # spatial-orbital low-rank decomposition.
-        alpha_alpha_beta_beta = chemist_two_body_coefficients[
-            numpy.ix_(alpha_indices, alpha_indices, beta_indices, beta_indices)
-        ]
-
-        # Validate spin-symmetry by checking that the extracted block is
-        # symmetric when reshaped to a matrix. For a spin-symmetric interaction
-        # the chemist tensor satisfies g[p,q,r,s] == g[r,s,p,q] (up to
-        # permutation symmetry), which makes the reshaped matrix symmetric.
-        # General spin-dependent interactions such as spin-exchange Hamiltonians
-        # produce an asymmetric matrix here and cannot be handled by this
-        # spatial-orbital downfolding approach.
-        flat = numpy.reshape(alpha_alpha_beta_beta, (n_orbitals**2, n_orbitals**2))
-        spin_asymmetry = numpy.amax(numpy.absolute(flat - flat.T))
-        if spin_asymmetry > EQ_TOLERANCE:
+        chemist_two_body_coefficients = _spatial_chemist_coefficients(two_body_coefficients)
+        residual = _antisymmetrize(
+            two_body_coefficients - _spin_free_two_body_tensor(chemist_two_body_coefficients)
+        )
+        if numpy.amax(numpy.absolute(residual)) > EQ_TOLERANCE:
             raise ValueError(
-                'The two-body tensor is not spin-symmetric. The LOW_RANK '
-                'decomposition requires a spin-symmetric interaction when '
-                'spin_basis=True (i.e., the same coefficients for alpha and '
-                'beta spin channels). Spin-dependent interactions such as '
-                'spin-exchange Hamiltonians violate this requirement. '
-                'Consider passing spin_basis=False if your Hamiltonian is '
-                'not spin-symmetric.'
+                'The two-body tensor is not spin-symmetric. When spin_basis=True, '
+                'the LOW_RANK decomposition requires a spin-independent '
+                'interaction, sum_{pqrs} g_{pqrs} sum_{sigma, tau} '
+                'a^dagger_{p sigma} a_{q sigma} a^dagger_{r tau} a_{s tau}. '
+                'Spin-dependent interactions, such as a spin-flip exchange term '
+                'on its own, cannot be written in this form.'
             )
-
-        chemist_two_body_coefficients = alpha_alpha_beta_beta
+    else:
+        # Average the two index orders that describe the same operator
+        # (a^p a^r a_s a_q == a^r a^p a_q a_s). This leaves the operator
+        # unchanged and makes the chemist tensor satisfy g[p,q,r,s] == g[r,s,p,q].
+        symmetrized = 0.5 * (
+            two_body_coefficients + numpy.transpose(two_body_coefficients, [1, 0, 3, 2])
+        )
+        chemist_two_body_coefficients = numpy.transpose(symmetrized, [0, 3, 1, 2])
 
     # Determine a one body correction in the spin basis from spatial basis.
     one_body_correction = numpy.zeros((2 * n_orbitals, 2 * n_orbitals), complex)
@@ -101,6 +101,71 @@ def get_chemist_two_body_coefficients(two_body_coefficients, spin_basis=True):
 
     # Return.
     return one_body_correction, chemist_two_body_coefficients
+
+
+def _antisymmetrize(two_body_coefficients):
+    r"""Return the antisymmetric part of a two-body tensor.
+
+    Two tensors describe the same operator
+    $\sum_{pqrs} h_{pqrs} a^\dagger_p a^\dagger_q a_r a_s$
+    if and only if their antisymmetric parts are equal.
+    """
+    h = two_body_coefficients
+    return 0.25 * (
+        h
+        - numpy.transpose(h, [1, 0, 2, 3])
+        - numpy.transpose(h, [0, 1, 3, 2])
+        + numpy.transpose(h, [1, 0, 3, 2])
+    )
+
+
+def _spatial_chemist_coefficients(two_body_coefficients):
+    r"""Return the spatial chemist tensor of a spin-orbital two-body tensor.
+
+    A spin-independent two-body operator can be written as
+    $\sum_{pqrs} g_{pqrs} \sum_{\sigma \tau}
+    a^\dagger_{p\sigma} a_{q\sigma} a^\dagger_{r\tau} a_{s\tau}$
+    plus one-body terms. When $g_{pqrs} = g_{rspq}$, its opposite-spin part is
+    $\sum_{pqrs} 2 g_{pqrs}
+    a^\dagger_{p\alpha} a^\dagger_{r\beta} a_{s\beta} a_{q\alpha}$,
+    so $g_{pqrs}$ is half the total coefficient of that operator.
+
+    The input can store each of these operators under four index orders,
+    which differ by swapping the two creation or the two annihilation
+    operators. All four are added up here, with their signs, so the result
+    does not depend on the order used. For example, `get_interaction_operator`
+    stores the Hubbard term $U n_{0\alpha} n_{0\beta}$ as h[1, 0, 1, 0] = -U.
+    Spin orbitals are ordered alpha, beta, alpha, beta, and so on.
+    """
+    alpha = slice(0, None, 2)
+    beta = slice(1, None, 2)
+    h = two_body_coefficients
+    # Total coefficient of a^dagger_{p alpha} a^dagger_{r beta} a_{s beta} a_{q alpha},
+    # indexed as [p, r, s, q].
+    opposite_spin = (
+        h[alpha, beta, beta, alpha]
+        - numpy.transpose(h[beta, alpha, beta, alpha], [1, 0, 2, 3])
+        - numpy.transpose(h[alpha, beta, alpha, beta], [0, 1, 3, 2])
+        + numpy.transpose(h[beta, alpha, alpha, beta], [1, 0, 3, 2])
+    )
+    return 0.5 * numpy.transpose(opposite_spin, [0, 3, 1, 2])
+
+
+def _spin_free_two_body_tensor(chemist_two_body_coefficients):
+    r"""Return the spin-orbital tensor of a spatial chemist tensor.
+
+    This is the inverse of `_spatial_chemist_coefficients`: given $g_{pqrs}$,
+    it returns the $h$ for which
+    $\sum h_{PQRS} a^\dagger_P a^\dagger_Q a_R a_S$ is the two-body part of
+    $\sum_{pqrs} g_{pqrs} \sum_{\sigma \tau}
+    a^\dagger_{p\sigma} a_{q\sigma} a^\dagger_{r\tau} a_{s\tau}$.
+    """
+    n_orbitals = chemist_two_body_coefficients.shape[0]
+    spin_identity = numpy.eye(2)
+    chemist_spin_orbital = numpy.einsum(
+        'pqrs,ab,cd->paqbrcsd', chemist_two_body_coefficients, spin_identity, spin_identity
+    ).reshape((2 * n_orbitals,) * 4)
+    return numpy.transpose(chemist_spin_orbital, [0, 2, 3, 1])
 
 
 def low_rank_two_body_decomposition(

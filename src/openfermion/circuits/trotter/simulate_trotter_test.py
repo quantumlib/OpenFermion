@@ -103,6 +103,15 @@ lih_initial_state, lih_exact_state = produce_simulation_test_parameters(
     lih_hamiltonian, longer_time, seed=54458
 )
 
+# 4-qubit, 2-site Hubbard model as an InteractionOperator. get_interaction_operator
+# stores the U term in an index order that LOW_RANK used to drop (issue #1478).
+hubbard_interaction_hamiltonian = openfermion.get_interaction_operator(
+    openfermion.fermi_hubbard(2, 1, tunneling=1.0, coulomb=4.0)
+)
+hubbard_interaction_initial_state, hubbard_interaction_exact_state = (
+    produce_simulation_test_parameters(hubbard_interaction_hamiltonian, longer_time, seed=1478)
+)
+
 
 @pytest.mark.parametrize(
     'hamiltonian, time, initial_state, exact_state, order, n_steps, ' 'algorithm, result_fidelity',
@@ -228,6 +237,16 @@ lih_initial_state, lih_exact_state = produce_simulation_test_parameters(
             10,
             LowRankTrotterAlgorithm(final_rank=2),
             0.9999,
+        ),
+        (
+            hubbard_interaction_hamiltonian,
+            longer_time,
+            hubbard_interaction_initial_state,
+            hubbard_interaction_exact_state,
+            0,
+            20,
+            LOW_RANK,
+            0.999,
         ),
     ],
 )

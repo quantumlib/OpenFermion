@@ -17,9 +17,12 @@ import numpy
 
 from openfermion.config import DATA_DIRECTORY
 from openfermion.chem import MolecularData
+from openfermion.hamiltonians import fermi_hubbard
 from openfermion.ops.operators import FermionOperator
+from openfermion.ops.representations import InteractionOperator
 from openfermion.transforms.opconversions import get_fermion_operator, normal_ordered
-from openfermion.linalg import eigenspectrum
+from openfermion.transforms.repconversions import get_interaction_operator
+from openfermion.linalg import eigenspectrum, jordan_wigner_sparse
 from openfermion.utils.operator_utils import is_hermitian
 from openfermion.testing.testing_utils import random_interaction_operator
 from openfermion.circuits.low_rank import (
@@ -163,10 +166,12 @@ class LowRankTest(unittest.TestCase):
         )
         self.assertAlmostEqual(trunc_error, 0.0)
 
-        # Check for property errors — imaginary tensor should raise ValueError
+        # Check for property errors — imaginary tensor should raise ValueError.
+        # Scale the tensor rather than adding a constant: adding the same
+        # constant to every entry leaves the operator unchanged.
         with self.assertRaises(ValueError):
             eigenvalues, one_body_squares, _, trunc_error = low_rank_two_body_decomposition(
-                two_body_coefficients + 0.01j, truncation_threshold=1.0, final_rank=1
+                two_body_coefficients * (1 + 0.01j), truncation_threshold=1.0, final_rank=1
             )
 
     def test_rank_reduction(self):
@@ -351,3 +356,143 @@ class SpinExchangeTest(unittest.TestCase):
             two_body_coefficients, spin_basis=True
         )
         self.assertGreater(len(eigenvalues), 0)
+
+
+def _two_body_matrix(two_body_tensor):
+    """Sparse matrix of sum_{pqrs} h_{pqrs} a^p a^q a_r a_s."""
+    n_qubits = two_body_tensor.shape[0]
+    operator = InteractionOperator(0.0, numpy.zeros((n_qubits, n_qubits)), two_body_tensor)
+    return jordan_wigner_sparse(get_fermion_operator(operator), n_qubits)
+
+
+def _one_body_matrix(one_body_tensor):
+    """Sparse matrix of sum_{pq} t_{pq} a^p a_q."""
+    n_qubits = one_body_tensor.shape[0]
+    operator = InteractionOperator(0.0, one_body_tensor, numpy.zeros((n_qubits,) * 4))
+    return jordan_wigner_sparse(get_fermion_operator(operator), n_qubits)
+
+
+def _decomposition_error(two_body_tensor):
+    """Largest matrix-element error of the untruncated low-rank decomposition."""
+    eigenvalues, one_body_squares, one_body_correction, _ = low_rank_two_body_decomposition(
+        two_body_tensor, truncation_threshold=0.0
+    )
+    rebuilt = _one_body_matrix(one_body_correction)
+    for eigenvalue, one_body_square in zip(eigenvalues, one_body_squares):
+        square = _one_body_matrix(one_body_square)
+        rebuilt = rebuilt + eigenvalue * (square @ square)
+    difference = rebuilt - _two_body_matrix(two_body_tensor)
+    return numpy.max(numpy.abs(difference.toarray()))
+
+
+def _random_spin_free_interaction(n_orbitals, seed):
+    """Random real g_{pqrs} and the FermionOperator of its spin-free interaction.
+
+    g satisfies g[p,q,r,s] == g[r,s,p,q] == g[q,p,s,r], so the operator
+    sum_{pqrs} g_{pqrs} sum_{sigma tau} a^_{p sigma} a_{q sigma} a^_{r tau} a_{s tau}
+    is Hermitian.
+    """
+    rng = numpy.random.default_rng(seed)
+    g = rng.standard_normal((n_orbitals,) * 4)
+    g = g + numpy.transpose(g, [2, 3, 0, 1])
+    g = g + numpy.transpose(g, [1, 0, 3, 2])
+    operator = FermionOperator()
+    for p, q, r, s in itertools.product(range(n_orbitals), repeat=4):
+        for sigma, tau in itertools.product(range(2), repeat=2):
+            term = ((2 * p + sigma, 1), (2 * q + sigma, 0), (2 * r + tau, 1), (2 * s + tau, 0))
+            operator += FermionOperator(term, g[p, q, r, s])
+    return g, operator
+
+
+class IndexOrderTest(unittest.TestCase):
+    """Tests for issue #1478: the result must not depend on the index order."""
+
+    def test_hubbard_interaction_is_kept(self):
+        for (x_dimension, y_dimension), coulomb in itertools.product(
+            [(2, 1), (3, 1), (2, 2)], [1.0, 4.0]
+        ):
+            with self.subTest(lattice=(x_dimension, y_dimension), coulomb=coulomb):
+                hubbard = fermi_hubbard(x_dimension, y_dimension, 1.0, coulomb, periodic=False)
+                two_body_tensor = get_interaction_operator(hubbard).two_body_tensor
+                self.assertAlmostEqual(_decomposition_error(two_body_tensor), 0.0)
+
+    def test_hubbard_eigenvalues(self):
+        # The reproducer from issue #1478. Before the fix, the U term was
+        # dropped and the only eigenvalue was 0.
+        hubbard = fermi_hubbard(2, 1, tunneling=1.0, coulomb=4.0, periodic=False)
+        two_body_tensor = get_interaction_operator(hubbard).two_body_tensor
+        eigenvalues, _, _, _ = low_rank_two_body_decomposition(two_body_tensor)
+        numpy.testing.assert_allclose(numpy.sort(eigenvalues), [2.0, 2.0])
+
+    def test_random_spin_free_interactions(self):
+        for seed in range(5):
+            with self.subTest(seed=seed):
+                g, operator = _random_spin_free_interaction(n_orbitals=3, seed=seed)
+                two_body_tensor = get_interaction_operator(normal_ordered(operator)).two_body_tensor
+                _, chemist_tensor = get_chemist_two_body_coefficients(two_body_tensor)
+                numpy.testing.assert_allclose(chemist_tensor, g, atol=1e-12)
+                self.assertAlmostEqual(_decomposition_error(two_body_tensor), 0.0)
+
+    def test_equivalent_tensors_give_the_same_result(self):
+        filename = os.path.join(DATA_DIRECTORY, 'H2_sto-3g_singlet_0.7414')
+        h = MolecularData(filename=filename).get_molecular_hamiltonian().two_body_tensor
+        _, expected = get_chemist_two_body_coefficients(h)
+        # Each of these tensors describes the same operator as h.
+        equivalent_tensors = [
+            numpy.transpose(h, [1, 0, 3, 2]),
+            -numpy.transpose(h, [1, 0, 2, 3]),
+            -numpy.transpose(h, [0, 1, 3, 2]),
+            h + 0.5,
+        ]
+        for tensor in equivalent_tensors:
+            _, chemist_tensor = get_chemist_two_body_coefficients(tensor)
+            numpy.testing.assert_allclose(chemist_tensor, expected, atol=1e-12)
+
+    def test_molecular_chemist_tensor_is_unchanged(self):
+        # For molecular Hamiltonians the result must match the old behavior,
+        # which read the alpha-alpha-beta-beta block directly.
+        for name in ['H2_sto-3g_singlet_0.7414', 'H1-Li1_sto-3g_singlet_1.45']:
+            with self.subTest(molecule=name):
+                molecule = MolecularData(filename=os.path.join(DATA_DIRECTORY, name))
+                h = molecule.get_molecular_hamiltonian().two_body_tensor
+                old_chemist_tensor = numpy.transpose(h, [0, 3, 1, 2])[::2, ::2, 1::2, 1::2]
+                _, chemist_tensor = get_chemist_two_body_coefficients(h)
+                numpy.testing.assert_allclose(chemist_tensor, old_chemist_tensor, atol=1e-12)
+
+    def test_heisenberg_exchange_is_supported(self):
+        # S_0 . S_1 is spin-independent (SU(2) invariant), so it can be
+        # decomposed, unlike the bare spin-flip term in SpinExchangeTest.
+        def spin_operators(site):
+            up, down = 2 * site, 2 * site + 1
+            s_plus = FermionOperator(((up, 1), (down, 0)))
+            s_minus = FermionOperator(((down, 1), (up, 0)))
+            s_z = 0.5 * (
+                FermionOperator(((up, 1), (up, 0))) - FermionOperator(((down, 1), (down, 0)))
+            )
+            return s_plus, s_minus, s_z
+
+        plus_0, minus_0, z_0 = spin_operators(0)
+        plus_1, minus_1, z_1 = spin_operators(1)
+        heisenberg = 0.5 * (plus_0 * minus_1 + minus_0 * plus_1) + z_0 * z_1
+        two_body_tensor = get_interaction_operator(normal_ordered(heisenberg)).two_body_tensor
+        self.assertAlmostEqual(_decomposition_error(two_body_tensor), 0.0)
+
+    def test_spatial_basis_result_does_not_depend_on_index_order(self):
+        rng = numpy.random.default_rng(1478)
+        n_orbitals = 3
+        h = rng.standard_normal((n_orbitals,) * 4)
+        # Give h the symmetries of real two-electron integrals.
+        h = h + numpy.transpose(h, [1, 0, 3, 2])
+        h = h + numpy.transpose(h, [3, 2, 1, 0])
+        h = h + numpy.transpose(h, [2, 3, 0, 1])
+        # Adding d and subtracting its particle-exchanged copy leaves the
+        # operator unchanged.
+        d = rng.standard_normal((n_orbitals,) * 4)
+        equivalent = h + d - numpy.transpose(d, [1, 0, 3, 2])
+
+        expected_correction, expected_chemist = get_chemist_two_body_coefficients(
+            h, spin_basis=False
+        )
+        correction, chemist_tensor = get_chemist_two_body_coefficients(equivalent, spin_basis=False)
+        numpy.testing.assert_allclose(chemist_tensor, expected_chemist, atol=1e-12)
+        numpy.testing.assert_allclose(correction, expected_correction, atol=1e-12)
