@@ -409,40 +409,47 @@ def _jordan_wigner_interaction_op(iop, n_qubits=None):
 
     # Accumulate Pauli terms in a dict and build one QubitOperator at the end.
     terms = {(): iop.constant}
+    one_body = iop.one_body_tensor
+    two_body = iop.two_body_tensor
+    issmall = QubitOperator._issmall
 
     # Transform diagonal one-body terms
     for p in range(n_qubits):
-        coefficient = iop[(p, 1), (p, 0)]
-        _merge_terms(terms, _one_body_terms(p, p, coefficient))
+        coefficient = one_body[p, p]
+        if not issmall(coefficient):
+            _merge_terms(terms, _one_body_terms(p, p, coefficient))
 
     # Transform other one-body terms and "diagonal" two-body terms
     for p, q in itertools.combinations(range(n_qubits), 2):
         # One-body
-        coefficient = 0.5 * (iop[(p, 1), (q, 0)] + iop[(q, 1), (p, 0)].conjugate())
-        _merge_terms(terms, _one_body_terms(p, q, coefficient))
+        coefficient = 0.5 * (one_body[p, q] + one_body[q, p].conjugate())
+        if not issmall(coefficient):
+            _merge_terms(terms, _one_body_terms(p, q, coefficient))
 
         # Two-body
         coefficient = (
-            iop[(p, 1), (q, 1), (p, 0), (q, 0)]
-            - iop[(p, 1), (q, 1), (q, 0), (p, 0)]
-            - iop[(q, 1), (p, 1), (p, 0), (q, 0)]
-            + iop[(q, 1), (p, 1), (q, 0), (p, 0)]
+            two_body[p, q, p, q]
+            - two_body[p, q, q, p]
+            - two_body[q, p, p, q]
+            + two_body[q, p, q, p]
         )
-        _merge_terms(terms, _two_body_terms(p, q, p, q, coefficient))
+        if not issmall(coefficient):
+            _merge_terms(terms, _two_body_terms(p, q, p, q, coefficient))
 
     # Transform the rest of the two-body terms
     for (p, q), (r, s) in itertools.combinations(itertools.combinations(range(n_qubits), 2), 2):
         coefficient = 0.5 * (
-            iop[(p, 1), (q, 1), (r, 0), (s, 0)]
-            + iop[(s, 1), (r, 1), (q, 0), (p, 0)].conjugate()
-            - iop[(p, 1), (q, 1), (s, 0), (r, 0)]
-            - iop[(r, 1), (s, 1), (q, 0), (p, 0)].conjugate()
-            - iop[(q, 1), (p, 1), (r, 0), (s, 0)]
-            - iop[(s, 1), (r, 1), (p, 0), (q, 0)].conjugate()
-            + iop[(q, 1), (p, 1), (s, 0), (r, 0)]
-            + iop[(r, 1), (s, 1), (p, 0), (q, 0)].conjugate()
+            two_body[p, q, r, s]
+            + two_body[s, r, q, p].conjugate()
+            - two_body[p, q, s, r]
+            - two_body[r, s, q, p].conjugate()
+            - two_body[q, p, r, s]
+            - two_body[s, r, p, q].conjugate()
+            + two_body[q, p, s, r]
+            + two_body[r, s, p, q].conjugate()
         )
-        _merge_terms(terms, _two_body_terms(p, q, r, s, coefficient))
+        if not issmall(coefficient):
+            _merge_terms(terms, _two_body_terms(p, q, r, s, coefficient))
 
     qubit_operator = QubitOperator()
     qubit_operator.terms = terms
