@@ -42,20 +42,25 @@ def chemist_ordered(fermion_operator):
     if not fermion_operator.is_two_body_number_conserving():
         raise TypeError('Operator is not two-body number conserving.')
 
-    # Normal order and begin looping.
+    # Normal order and accumulate directly into a plain terms dict.
     normal_ordered_input = normal_ordered(fermion_operator)
-    chemist_ordered_operator = FermionOperator()
+    result_terms = {}
+    res_get = result_terms.get
     for term, coefficient in normal_ordered_input.terms.items():
-        if len(term) == 2 or not len(term):
-            chemist_ordered_operator += FermionOperator(term, coefficient)
+        n = len(term)
+        if n == 2 or n == 0:
+            result_terms[term] = res_get(term, 0) + coefficient
         else:
             # Possibly add new one-body term.
             if term[1][0] == term[2][0]:
                 new_one_body_term = (term[0], term[3])
-                chemist_ordered_operator += FermionOperator(new_one_body_term, coefficient)
+                result_terms[new_one_body_term] = res_get(new_one_body_term, 0) + coefficient
             # Reorder two-body term.
             new_two_body_term = (term[0], term[2], term[1], term[3])
-            chemist_ordered_operator += FermionOperator(new_two_body_term, -coefficient)
+            result_terms[new_two_body_term] = res_get(new_two_body_term, 0) - coefficient
+    issmall = FermionOperator._issmall
+    chemist_ordered_operator = FermionOperator()
+    chemist_ordered_operator.terms = {k: v for k, v in result_terms.items() if not issmall(v)}
     return chemist_ordered_operator
 
 
