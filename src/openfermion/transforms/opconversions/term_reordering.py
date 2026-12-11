@@ -42,20 +42,25 @@ def chemist_ordered(fermion_operator):
     if not fermion_operator.is_two_body_number_conserving():
         raise TypeError('Operator is not two-body number conserving.')
 
-    # Normal order and begin looping.
+    # Normal order and accumulate directly into a plain terms dict.
     normal_ordered_input = normal_ordered(fermion_operator)
-    chemist_ordered_operator = FermionOperator()
+    result_terms = {}
+    res_get = result_terms.get
     for term, coefficient in normal_ordered_input.terms.items():
-        if len(term) == 2 or not len(term):
-            chemist_ordered_operator += FermionOperator(term, coefficient)
+        n = len(term)
+        if n == 2 or n == 0:
+            result_terms[term] = res_get(term, 0) + coefficient
         else:
             # Possibly add new one-body term.
             if term[1][0] == term[2][0]:
                 new_one_body_term = (term[0], term[3])
-                chemist_ordered_operator += FermionOperator(new_one_body_term, coefficient)
+                result_terms[new_one_body_term] = res_get(new_one_body_term, 0) + coefficient
             # Reorder two-body term.
             new_two_body_term = (term[0], term[2], term[1], term[3])
-            chemist_ordered_operator += FermionOperator(new_two_body_term, -coefficient)
+            result_terms[new_two_body_term] = res_get(new_two_body_term, 0) - coefficient
+    issmall = FermionOperator._issmall
+    chemist_ordered_operator = FermionOperator()
+    chemist_ordered_operator.terms = {k: v for k, v in result_terms.items() if not issmall(v)}
     return chemist_ordered_operator
 
 
@@ -86,9 +91,7 @@ def normal_ordered(operator, hbar=1.0):
     kwargs = {}
 
     if isinstance(operator, FermionOperator):
-        ordered_operator = FermionOperator()
-        order_fn = normal_ordered_ladder_term
-        kwargs['parity'] = -1
+        return _normal_ordered_ladder_operator(operator, FermionOperator, -1)
 
     elif isinstance(operator, BosonOperator):
         ordered_operator = BosonOperator()
@@ -147,6 +150,88 @@ def normal_ordered(operator, hbar=1.0):
     for term, coefficient in operator.terms.items():
         ordered_operator += order_fn(term, coefficient, **kwargs)
 
+    return ordered_operator
+
+
+
+
+def _normal_ordered_ladder_into(term, coefficient, parity, result_terms):
+    """Accumulate normal-ordered ladder term directly into result_terms dict."""
+    n = len(term)
+    if n <= 1:
+        result_terms[term] = result_terms.get(term, 0) + coefficient
+        return
+    if n == 2:
+        left, right = term
+        l_idx, l_act = left
+        r_idx, r_act = right
+        if r_act and not l_act:
+            if r_idx == l_idx:
+                result_terms[()] = result_terms.get((), 0) + coefficient
+            key = (right, left)
+            result_terms[key] = result_terms.get(key, 0) + parity * coefficient
+        elif r_act == l_act:
+            if parity == -1 and r_idx == l_idx:
+                return
+            if r_idx > l_idx:
+                key = (right, left)
+                result_terms[key] = result_terms.get(key, 0) + parity * coefficient
+            else:
+                result_terms[term] = result_terms.get(term, 0) + coefficient
+        else:
+            result_terms[term] = result_terms.get(term, 0) + coefficient
+        return
+
+    if n == 4 and parity == -1:
+        t0, t1, t2, t3 = term
+        if t0[1] and t1[1] and not t2[1] and not t3[1]:
+            if t0[0] == t1[0] or t2[0] == t3[0]:
+                return
+            sign = 1
+            if t1[0] > t0[0]:
+                t0, t1 = t1, t0
+                sign = -sign
+            if t3[0] > t2[0]:
+                t2, t3 = t3, t2
+                sign = -sign
+            key = (t0, t1, t2, t3)
+            result_terms[key] = result_terms.get(key, 0) + (
+                coefficient if sign == 1 else -coefficient
+            )
+            return
+
+    term_list = list(term)
+    for i in range(1, n):
+        for j in range(i, 0, -1):
+            right_operator = term_list[j]
+            left_operator = term_list[j - 1]
+            if right_operator[1] and not left_operator[1]:
+                term_list[j - 1] = right_operator
+                term_list[j] = left_operator
+                coefficient *= parity
+                if right_operator[0] == left_operator[0]:
+                    new_term = tuple(term_list[: (j - 1)] + term_list[(j + 1) :])
+                    _normal_ordered_ladder_into(
+                        new_term, parity * coefficient, parity, result_terms
+                    )
+            elif right_operator[1] == left_operator[1]:
+                if parity == -1 and right_operator[0] == left_operator[0]:
+                    return
+                elif right_operator[0] > left_operator[0]:
+                    term_list[j - 1] = right_operator
+                    term_list[j] = left_operator
+                    coefficient *= parity
+    key = tuple(term_list)
+    result_terms[key] = result_terms.get(key, 0) + coefficient
+
+
+def _normal_ordered_ladder_operator(operator, op_cls, parity):
+    result_terms = {}
+    for term, coefficient in operator.terms.items():
+        _normal_ordered_ladder_into(term, coefficient, parity, result_terms)
+    issmall = op_cls._issmall
+    ordered_operator = op_cls()
+    ordered_operator.terms = {k: v for k, v in result_terms.items() if not issmall(v)}
     return ordered_operator
 
 

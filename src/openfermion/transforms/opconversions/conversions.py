@@ -117,21 +117,57 @@ def get_fermion_operator(operator):
 
 
 def _polynomial_tensor_to_fermion_operator(operator):
+    terms = {}
+    issmall = FermionOperator._issmall
+    for key, tensor in operator.n_body_tensors.items():
+        if key == ():
+            if not issmall(tensor):
+                terms[()] = tensor
+            continue
+        nz = numpy.nonzero(tensor)
+        if len(nz[0]) == 0:
+            continue
+        vals = tensor[nz]
+        klen = len(key)
+        if klen == 2:
+            a0, a1 = key
+            for i0, i1, v in zip(nz[0].tolist(), nz[1].tolist(), vals.tolist()):
+                if not issmall(v):
+                    terms[((i0, a0), (i1, a1))] = v
+        elif klen == 4:
+            a0, a1, a2, a3 = key
+            for i0, i1, i2, i3, v in zip(
+                nz[0].tolist(), nz[1].tolist(), nz[2].tolist(), nz[3].tolist(), vals.tolist()
+            ):
+                if not issmall(v):
+                    terms[((i0, a0), (i1, a1), (i2, a2), (i3, a3))] = v
+        else:
+            coords = [c.tolist() for c in nz]
+            for idx_tuple, v in zip(zip(*coords), vals.tolist()):
+                if not issmall(v):
+                    terms[tuple(zip(idx_tuple, key))] = v
     fermion_operator = FermionOperator()
-    for term in operator:
-        fermion_operator += FermionOperator(term, operator[term])
+    fermion_operator.terms = terms
     return fermion_operator
 
 
 def _diagonal_coulomb_hamiltonian_to_fermion_operator(operator):
+    terms = {}
+    issmall = FermionOperator._issmall
+    if not issmall(operator.constant):
+        terms[()] = operator.constant
+    one_body = operator.one_body
+    nz1 = numpy.nonzero(one_body)
+    for p, q, v in zip(nz1[0].tolist(), nz1[1].tolist(), one_body[nz1].tolist()):
+        if not issmall(v):
+            terms[((p, 1), (q, 0))] = v
+    two_body = operator.two_body
+    nz2 = numpy.nonzero(two_body)
+    for p, q, v in zip(nz2[0].tolist(), nz2[1].tolist(), two_body[nz2].tolist()):
+        if not issmall(v):
+            terms[((p, 1), (p, 0), (q, 1), (q, 0))] = v
     fermion_operator = FermionOperator()
-    n_qubits = count_qubits(operator)
-    fermion_operator += FermionOperator((), operator.constant)
-    for p, q in itertools.product(range(n_qubits), repeat=2):
-        fermion_operator += FermionOperator(((p, 1), (q, 0)), operator.one_body[p, q])
-        fermion_operator += FermionOperator(
-            ((p, 1), (p, 0), (q, 1), (q, 0)), operator.two_body[p, q]
-        )
+    fermion_operator.terms = terms
     return fermion_operator
 
 

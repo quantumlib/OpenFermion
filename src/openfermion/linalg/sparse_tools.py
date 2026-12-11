@@ -133,6 +133,23 @@ def jordan_wigner_sparse(fermion_operator, n_qubits=None):
     return sparse_operator
 
 
+_PARITY_SIGN_8 = numpy.array(
+    [1.0 if bin(i).count('1') % 2 == 0 else -1.0 for i in range(256)], dtype=numpy.float64
+)
+_MINUS_I_POW = (1.0 + 0.0j, -1.0j, -1.0 + 0.0j, 1.0j)
+
+
+def _parity_signs(rows, z_mask):
+    """Compute (-1)**popcount(rows & z_mask) via XOR-folding + single 8-bit LUT."""
+    v = rows & z_mask
+    if z_mask >= 256:
+        if z_mask >= 65536:
+            v ^= v >> 16
+        v ^= v >> 8
+        v &= 0xFF
+    return _PARITY_SIGN_8[v]
+
+
 def qubit_operator_sparse(qubit_operator, n_qubits=None):
     """Initialize a Scipy sparse matrix from a QubitOperator.
 
@@ -143,52 +160,90 @@ def qubit_operator_sparse(qubit_operator, n_qubits=None):
     Returns:
         The corresponding Scipy sparse matrix.
     """
+    min_qubits = count_qubits(qubit_operator)
     if n_qubits is None:
-        n_qubits = count_qubits(qubit_operator)
-    if n_qubits < count_qubits(qubit_operator):
+        n_qubits = min_qubits
+    if n_qubits < min_qubits:
         raise ValueError('Invalid number of qubits specified.')
 
-    # Construct the Scipy sparse matrix.
-    n_hilbert = 2**n_qubits
-    values_list = [[]]
-    row_list = [[]]
-    column_list = [[]]
+    n_hilbert = 1 << n_qubits
+    if not qubit_operator.terms:
+        return scipy.sparse.csc_matrix((n_hilbert, n_hilbert), dtype=complex)
 
-    # Loop through the terms.
-    for qubit_term in qubit_operator.terms:
-        tensor_factor = 0
-        coefficient = qubit_operator.terms[qubit_term]
-        sparse_operators = [coefficient]
-        for pauli_operator in qubit_term:
-            # Grow space for missing identity operators.
-            if pauli_operator[0] > tensor_factor:
-                identity_qubits = pauli_operator[0] - tensor_factor
-                identity = scipy.sparse.identity(2**identity_qubits, dtype=complex, format='csc')
-                sparse_operators += [identity]
+    # Group Pauli strings by their bit-flip mask (x_mask) so terms sharing the
+    # same (row, col) sparsity pattern are accumulated directly without kron.
+    groups = {}
+    max_bit = n_qubits - 1
+    for qubit_term, coefficient in qubit_operator.terms.items():
+        if coefficient == 0:
+            continue
+        x_mask = 0
+        z_mask = 0
+        y_count = 0
+        for q_idx, action in qubit_term:
+            bit = 1 << (max_bit - q_idx)
+            if action == 'Z':
+                z_mask |= bit
+            elif action == 'X':
+                x_mask |= bit
+            elif action == 'Y':
+                x_mask |= bit
+                z_mask |= bit
+                y_count += 1
+        eff_coeff = complex(coefficient) * _MINUS_I_POW[y_count & 3]
+        grp = groups.get(x_mask)
+        if grp is None:
+            groups[x_mask] = [(z_mask, eff_coeff)]
+        else:
+            grp.append((z_mask, eff_coeff))
 
-            # Add actual operator to the list.
-            sparse_operators += [pauli_matrix_map[pauli_operator[1]]]
-            tensor_factor = pauli_operator[0] + 1
+    if not groups:
+        return scipy.sparse.csc_matrix((n_hilbert, n_hilbert), dtype=complex)
 
-        # Grow space at end of string unless operator acted on final qubit.
-        if tensor_factor < n_qubits or not qubit_term:
-            identity_qubits = n_qubits - tensor_factor
-            identity = scipy.sparse.identity(2**identity_qubits, dtype=complex, format='csc')
-            sparse_operators += [identity]
+    rows = numpy.arange(n_hilbert, dtype=numpy.int32 if n_hilbert < (1 << 31) else numpy.int64)
+    values_list = []
+    row_list = []
+    column_list = []
+    for x_mask, terms in groups.items():
+        all_real = True
+        for _, eff_coeff in terms:
+            if eff_coeff.imag != 0.0:
+                all_real = False
+                break
+        if all_real:
+            vals = numpy.zeros(n_hilbert, dtype=numpy.float64)
+            for z_mask, eff_coeff in terms:
+                rc = eff_coeff.real
+                if z_mask == 0:
+                    vals += rc
+                else:
+                    vals += rc * _parity_signs(rows, z_mask)
+        else:
+            vals = numpy.zeros(n_hilbert, dtype=numpy.complex128)
+            for z_mask, eff_coeff in terms:
+                if z_mask == 0:
+                    vals += eff_coeff
+                else:
+                    vals += eff_coeff * _parity_signs(rows, z_mask)
+        nz = vals != 0
+        if nz.all():
+            values_list.append(vals)
+            row_list.append(rows)
+            column_list.append(rows if x_mask == 0 else (rows ^ x_mask))
+        elif nz.any():
+            r_nz = rows[nz]
+            values_list.append(vals[nz])
+            row_list.append(r_nz)
+            column_list.append(r_nz if x_mask == 0 else (r_nz ^ x_mask))
 
-        # Extract triplets from sparse_term.
-        sparse_matrix = kronecker_operators(sparse_operators)
-        values_list.append(sparse_matrix.tocoo(copy=False).data)
-        column, row = sparse_matrix.nonzero()
-        column_list.append(column)
-        row_list.append(row)
+    if not values_list:
+        return scipy.sparse.csc_matrix((n_hilbert, n_hilbert), dtype=complex)
 
-    # Create sparse operator.
-    values_list = numpy.concatenate(values_list)
-    row_list = numpy.concatenate(row_list)
-    column_list = numpy.concatenate(column_list)
+    data = numpy.concatenate(values_list) if len(values_list) > 1 else values_list[0]
+    row_idx = numpy.concatenate(row_list) if len(row_list) > 1 else row_list[0]
+    col_idx = numpy.concatenate(column_list) if len(column_list) > 1 else column_list[0]
     sparse_operator = scipy.sparse.coo_matrix(
-        (values_list, (row_list, column_list)), shape=(n_hilbert, n_hilbert)
+        (data, (row_idx, col_idx)), shape=(n_hilbert, n_hilbert), dtype=complex
     ).tocsc(copy=False)
     sparse_operator.eliminate_zeros()
     return sparse_operator
