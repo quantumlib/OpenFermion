@@ -283,32 +283,56 @@ def _jordan_wigner_majorana_operator(operator):
 
 def _jordan_wigner_diagonal_coulomb_hamiltonian(operator):
     n_qubits = count_qubits(operator)
-    qubit_operator = QubitOperator((), operator.constant)
+    one_body = operator.one_body
+    two_body = operator.two_body
+    terms = {}
+    const_term = operator.constant
+    z_coeffs = [0.0] * n_qubits
 
     # Transform diagonal one-body terms
     for p in range(n_qubits):
-        coefficient = operator.one_body[p, p] + operator.two_body[p, p]
-        qubit_operator += QubitOperator(((p, 'Z'),), -0.5 * coefficient)
-        qubit_operator += QubitOperator((), 0.5 * coefficient)
+        half_coeff = 0.5 * (one_body[p, p] + two_body[p, p])
+        z_coeffs[p] -= half_coeff
+        const_term += half_coeff
 
     # Transform other one-body terms and two-body terms
-    for p, q in itertools.combinations(range(n_qubits), 2):
-        # One-body
-        real_part = numpy.real(operator.one_body[p, q])
-        imag_part = numpy.imag(operator.one_body[p, q])
-        parity_string = [(i, 'Z') for i in range(p + 1, q)]
-        qubit_operator += QubitOperator([(p, 'X')] + parity_string + [(q, 'X')], 0.5 * real_part)
-        qubit_operator += QubitOperator([(p, 'Y')] + parity_string + [(q, 'Y')], 0.5 * real_part)
-        qubit_operator += QubitOperator([(p, 'Y')] + parity_string + [(q, 'X')], 0.5 * imag_part)
-        qubit_operator += QubitOperator([(p, 'X')] + parity_string + [(q, 'Y')], -0.5 * imag_part)
+    z_factors = [(i, 'Z') for i in range(n_qubits)]
+    issmall = QubitOperator._issmall
+    for p in range(n_qubits):
+        px = ((p, 'X'),)
+        py = ((p, 'Y'),)
+        for q in range(p + 1, n_qubits):
+            # One-body
+            ob = one_body[p, q]
+            real_part = 0.5 * numpy.real(ob)
+            imag_part = 0.5 * numpy.imag(ob)
+            if not (issmall(real_part) and issmall(imag_part)):
+                parity_string = tuple(z_factors[p + 1 : q])
+                qx = ((q, 'X'),)
+                qy = ((q, 'Y'),)
+                if not issmall(real_part):
+                    terms[px + parity_string + qx] = real_part
+                    terms[py + parity_string + qy] = real_part
+                if not issmall(imag_part):
+                    terms[py + parity_string + qx] = imag_part
+                    terms[px + parity_string + qy] = -imag_part
 
-        # Two-body
-        coefficient = operator.two_body[p, q]
-        qubit_operator += QubitOperator(((p, 'Z'), (q, 'Z')), 0.5 * coefficient)
-        qubit_operator += QubitOperator((p, 'Z'), -0.5 * coefficient)
-        qubit_operator += QubitOperator((q, 'Z'), -0.5 * coefficient)
-        qubit_operator += QubitOperator((), 0.5 * coefficient)
+            # Two-body
+            half_tb = 0.5 * two_body[p, q]
+            if not issmall(half_tb):
+                terms[((p, 'Z'), (q, 'Z'))] = half_tb
+                z_coeffs[p] -= half_tb
+                z_coeffs[q] -= half_tb
+                const_term += half_tb
 
+    if not issmall(const_term):
+        terms[()] = const_term
+    for p, c in enumerate(z_coeffs):
+        if not issmall(c):
+            terms[((p, 'Z'),)] = c
+
+    qubit_operator = QubitOperator()
+    qubit_operator.terms = terms
     return qubit_operator
 
 
