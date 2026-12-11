@@ -99,6 +99,9 @@ def _parity_set(index):
     return indices
 
 
+_POW_I = (1, 1j, -1, -1j)
+
+
 def _bravyi_kitaev_majorana_operator(operator, n_qubits):
     # Compute the number of qubits.
     N = count_qubits(operator)
@@ -107,12 +110,66 @@ def _bravyi_kitaev_majorana_operator(operator, n_qubits):
     if n_qubits < N:
         raise ValueError('Invalid number of qubits specified.')
 
-    # Compute transformed operator.
-    transformed_terms = (
-        _transform_majorana_term(term=term, coefficient=coeff, n_qubits=n_qubits)
-        for term, coeff in operator.terms.items()
-    )
-    return inline_sum(summands=transformed_terms, seed=QubitOperator())
+    op_terms = operator.terms
+    if not op_terms:
+        return QubitOperator()
+    if n_qubits == 0:
+        result = QubitOperator()
+        c = op_terms.get((), 0)
+        if not QubitOperator._issmall(c):
+            result.terms = {(): c}
+        return result
+
+    x_masks = [0] * n_qubits
+    z1_masks = [0] * n_qubits
+    z2_masks = [0] * n_qubits
+    for j in range(n_qubits):
+        u_set = _update_set(j, n_qubits)
+        u_set.add(j)
+        o_set = _occupation_set(j)
+        p_set = _parity_set(j)
+        x_masks[j] = _set_to_mask(u_set)
+        z1_masks[j] = _set_to_mask(p_set)
+        z2_masks[j] = _set_to_mask((p_set ^ o_set) | {j})
+
+    shift = n_qubits
+    z_mask_all = (1 << shift) - 1
+    result_xz = {}
+    res_get = result_xz.get
+
+    for term, coeff in op_terms.items():
+        x = 0
+        z = 0
+        phase_exp = 0
+        for majorana_index in term:
+            q = majorana_index >> 1
+            b = majorana_index & 1
+            xq = x_masks[q]
+            if (z & xq).bit_count() & 1:
+                phase_exp += 2
+            x ^= xq
+            if b:
+                z ^= z2_masks[q]
+                phase_exp += 1
+            else:
+                z ^= z1_masks[q]
+        c = coeff * _POW_I[phase_exp & 3]
+        k = (x << shift) | z
+        result_xz[k] = res_get(k, 0) + c
+
+    issmall = QubitOperator._issmall
+    terms = {}
+    for k, c in result_xz.items():
+        if issmall(c):
+            continue
+        x = k >> shift
+        z = k & z_mask_all
+        phase = _M_TO_PAULI_PHASE[(x & z).bit_count() & 3]
+        terms[_xz_to_pauli_tuple(x, z)] = c * phase
+
+    result = QubitOperator()
+    result.terms = terms
+    return result
 
 
 def _transform_majorana_term(term, coefficient, n_qubits):
