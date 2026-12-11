@@ -140,20 +140,14 @@ _MINUS_I_POW = (1.0 + 0.0j, -1.0j, -1.0 + 0.0j, 1.0j)
 
 
 def _parity_signs(rows, z_mask):
-    """Compute (-1)**popcount(rows & z_mask) using 8-bit table lookups."""
+    """Compute (-1)**popcount(rows & z_mask) via XOR-folding + single 8-bit LUT."""
     v = rows & z_mask
-    if z_mask < 256:
-        return _PARITY_SIGN_8[v]
-    if z_mask < 65536:
-        return _PARITY_SIGN_8[v & 0xFF] * _PARITY_SIGN_8[v >> 8]
-    signs = _PARITY_SIGN_8[v & 0xFF]
-    v = v >> 8
-    z_rem = z_mask >> 8
-    while z_rem:
-        signs = signs * _PARITY_SIGN_8[v & 0xFF]
-        v = v >> 8
-        z_rem >>= 8
-    return signs
+    if z_mask >= 256:
+        if z_mask >= 65536:
+            v ^= v >> 16
+        v ^= v >> 8
+        v &= 0xFF
+    return _PARITY_SIGN_8[v]
 
 
 def qubit_operator_sparse(qubit_operator, n_qubits=None):
@@ -211,12 +205,26 @@ def qubit_operator_sparse(qubit_operator, n_qubits=None):
     row_list = []
     column_list = []
     for x_mask, terms in groups.items():
-        vals = numpy.zeros(n_hilbert, dtype=numpy.complex128)
-        for z_mask, eff_coeff in terms:
-            if z_mask == 0:
-                vals += eff_coeff
-            else:
-                vals += eff_coeff * _parity_signs(rows, z_mask)
+        all_real = True
+        for _, eff_coeff in terms:
+            if eff_coeff.imag != 0.0:
+                all_real = False
+                break
+        if all_real:
+            vals = numpy.zeros(n_hilbert, dtype=numpy.float64)
+            for z_mask, eff_coeff in terms:
+                rc = eff_coeff.real
+                if z_mask == 0:
+                    vals += rc
+                else:
+                    vals += rc * _parity_signs(rows, z_mask)
+        else:
+            vals = numpy.zeros(n_hilbert, dtype=numpy.complex128)
+            for z_mask, eff_coeff in terms:
+                if z_mask == 0:
+                    vals += eff_coeff
+                else:
+                    vals += eff_coeff * _parity_signs(rows, z_mask)
         nz = vals != 0
         if nz.all():
             values_list.append(vals)
