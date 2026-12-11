@@ -59,29 +59,99 @@ def jordan_wigner(operator):
     )
 
 
+_M_TO_PAULI_PHASE = (1, -1j, -1, 1j)
+
+
+def _xz_to_pauli_tuple(x_mask, z_mask):
+    """Convert symplectic bitmasks (x_mask, z_mask) to a sorted Pauli tuple."""
+    both = x_mask | z_mask
+    factors = []
+    while both:
+        lsb = both & -both
+        idx = lsb.bit_length() - 1
+        if x_mask & lsb:
+            factors.append((idx, 'Y' if (z_mask & lsb) else 'X'))
+        else:
+            factors.append((idx, 'Z'))
+        both ^= lsb
+    return tuple(factors)
+
+
 def _jordan_wigner_fermion_operator(operator):
-    transformed_operator = QubitOperator()
-    # Purpose is storing ladder terms already transformed.
-    lookup_ladder_terms = dict()
-    for term in operator.terms:
-        # Initialize identity matrix.
-        transformed_term = QubitOperator((), operator.terms[term])
-        # Loop through operators, transform and multiply.
+    # Work in the M(x, z) = X^x Z^z basis where M(x1, z1) * M(x2, z2) =
+    # (-1)^popcount(z1 & x2) * M(x1 ^ x2, z1 ^ z2).
+    # In this basis, a_j^dag = 0.5 * (M(1<<j, (1<<j)-1) + M(1<<j, (1<<(j+1))-1))
+    # and a_j = 0.5 * (M(1<<j, (1<<j)-1) - M(1<<j, (1<<(j+1))-1)),
+    # since Y_j = i X_j Z_j.
+    result_xz = {}
+    ladder_cache = {}
+
+    for term, coeff in operator.terms.items():
+        if not term:
+            result_xz[(0, 0)] = result_xz.get((0, 0), 0) + coeff
+            continue
+
+        # Represent current product as list of (x, z, c) or dict when large
+        acc = [(0, 0, coeff)]
         for ladder_operator in term:
-            if ladder_operator not in lookup_ladder_terms:
-                z_factors = tuple((index, 'Z') for index in range(ladder_operator[0]))
-                pauli_x_component = QubitOperator(z_factors + ((ladder_operator[0], 'X'),), 0.5)
-                if ladder_operator[1]:
-                    pauli_y_component = QubitOperator(
-                        z_factors + ((ladder_operator[0], 'Y'),), -0.5j
-                    )
-                else:
-                    pauli_y_component = QubitOperator(
-                        z_factors + ((ladder_operator[0], 'Y'),), 0.5j
-                    )
-                lookup_ladder_terms[ladder_operator] = pauli_x_component + pauli_y_component
-            transformed_term *= lookup_ladder_terms[ladder_operator]
-        transformed_operator += transformed_term
+            cached = ladder_cache.get(ladder_operator)
+            if cached is None:
+                j, action = ladder_operator
+                xj = 1 << j
+                z_lt = xj - 1
+                z_le = (xj << 1) - 1
+                c2 = 0.5 if action else -0.5
+                cached = (xj, z_lt, z_le, c2)
+                ladder_cache[ladder_operator] = cached
+            xj, z_lt, z_le, c2 = cached
+
+            if len(acc) <= 16:
+                nxt = []
+                for x1, z1, c1 in acc:
+                    nx = x1 ^ xj
+                    # Parity of (z1 & xj) is just whether bit j is set in z1!
+                    if z1 & xj:
+                        c_base = -0.5 * c1
+                        c_y = -c2 * c1
+                    else:
+                        c_base = 0.5 * c1
+                        c_y = c2 * c1
+                    nxt.append((nx, z1 ^ z_lt, c_base))
+                    nxt.append((nx, z1 ^ z_le, c_y))
+                acc = nxt
+            else:
+                nxt_dict = {}
+                for x1, z1, c1 in acc:
+                    nx = x1 ^ xj
+                    if z1 & xj:
+                        c_base = -0.5 * c1
+                        c_y = -c2 * c1
+                    else:
+                        c_base = 0.5 * c1
+                        c_y = c2 * c1
+                    k1 = (nx, z1 ^ z_lt)
+                    nxt_dict[k1] = nxt_dict.get(k1, 0) + c_base
+                    k2 = (nx, z1 ^ z_le)
+                    nxt_dict[k2] = nxt_dict.get(k2, 0) + c_y
+                acc = [(x, z, c) for (x, z), c in nxt_dict.items() if c]
+
+        for x, z, c in acc:
+            k = (x, z)
+            if k in result_xz:
+                result_xz[k] += c
+            else:
+                result_xz[k] = c
+
+    issmall = QubitOperator._issmall
+    terms = {}
+    for (x, z), c in result_xz.items():
+        if issmall(c):
+            continue
+        phase = _M_TO_PAULI_PHASE[(x & z).bit_count() & 3]
+        terms[_xz_to_pauli_tuple(x, z)] = c * phase
+
+    transformed_operator = QubitOperator()
+    transformed_operator.terms = terms
     return transformed_operator
 
 
