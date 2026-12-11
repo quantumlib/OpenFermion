@@ -49,11 +49,19 @@ def hermitian_conjugated(operator):
     # Handle FermionOperator
     if isinstance(operator, FermionOperator):
         conjugate_operator = FermionOperator()
+        terms = {}
         for term, coefficient in operator.terms.items():
-            conjugate_term = tuple(
-                [(tensor_factor, 1 - action) for (tensor_factor, action) in reversed(term)]
-            )
-            conjugate_operator.terms[conjugate_term] = coefficient.conjugate()
+            n = len(term)
+            if n == 4:
+                (i0, a0), (i1, a1), (i2, a2), (i3, a3) = term
+                conjugate_term = ((i3, 1 - a3), (i2, 1 - a2), (i1, 1 - a1), (i0, 1 - a0))
+            elif n == 2:
+                (i0, a0), (i1, a1) = term
+                conjugate_term = ((i1, 1 - a1), (i0, 1 - a0))
+            else:
+                conjugate_term = tuple((idx, 1 - act) for idx, act in term[::-1])
+            terms[conjugate_term] = coefficient.conjugate()
+        conjugate_operator.terms = terms
 
     # Handle BosonOperator
     elif isinstance(operator, BosonOperator):
@@ -69,8 +77,9 @@ def hermitian_conjugated(operator):
     # Handle QubitOperator
     elif isinstance(operator, QubitOperator):
         conjugate_operator = QubitOperator()
-        for term, coefficient in operator.terms.items():
-            conjugate_operator.terms[term] = coefficient.conjugate()
+        conjugate_operator.terms = {
+            term: coefficient.conjugate() for term, coefficient in operator.terms.items()
+        }
 
     # Handle QuadOperator
     elif isinstance(operator, QuadOperator):
@@ -155,21 +164,22 @@ def count_qubits(operator):
     """
     # Handle FermionOperator.
     if isinstance(operator, FermionOperator):
-        num_qubits = 0
+        max_q = -1
         for term in operator.terms:
-            for ladder_operator in term:
-                if ladder_operator[0] + 1 > num_qubits:
-                    num_qubits = ladder_operator[0] + 1
-        return num_qubits
+            for idx, _ in term:
+                if idx > max_q:
+                    max_q = idx
+        return max_q + 1
 
     # Handle QubitOperator.
     elif isinstance(operator, QubitOperator):
-        num_qubits = 0
+        max_q = -1
         for term in operator.terms:
             if term:
-                if term[-1][0] + 1 > num_qubits:
-                    num_qubits = term[-1][0] + 1
-        return num_qubits
+                idx = term[-1][0]
+                if idx > max_q:
+                    max_q = idx
+        return max_q + 1
 
     # Handle MajoranaOperator.
     if isinstance(operator, MajoranaOperator):
