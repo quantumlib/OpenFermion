@@ -60,6 +60,8 @@ def get_chemist_two_body_coefficients(two_body_coefficients, spin_basis=True):
             a spin-flip term on its own, cannot be written this way.
             (spin_basis=False reads the tensor as a spatial-orbital tensor,
             so it is not a workaround for such interactions.)
+        ValueError: spin_basis=True and the tensor has an odd number of
+            spin orbitals.
     """
     # Initialize.
     n_orbitals = two_body_coefficients.shape[0]
@@ -67,12 +69,16 @@ def get_chemist_two_body_coefficients(two_body_coefficients, spin_basis=True):
     if spin_basis:
         # Reduce to spatial orbitals, then check that the spatial tensor
         # reproduces the input operator exactly, so that no terms are dropped.
+        if n_orbitals % 2:
+            raise ValueError(
+                'spin_basis=True requires an even number of spin orbitals (an alpha '
+                'and a beta orbital for each spatial orbital), but the two-body '
+                'tensor has {}.'.format(n_orbitals)
+            )
         n_orbitals = n_orbitals // 2
         chemist_two_body_coefficients = _spatial_chemist_coefficients(two_body_coefficients)
-        residual = _antisymmetrize(
-            two_body_coefficients - _spin_free_two_body_tensor(chemist_two_body_coefficients)
-        )
-        if numpy.amax(numpy.absolute(residual)) > EQ_TOLERANCE:
+        residual = _spin_free_residual(two_body_coefficients, chemist_two_body_coefficients)
+        if residual > EQ_TOLERANCE:
             raise ValueError(
                 'The two-body tensor is not spin-symmetric. When spin_basis=True, '
                 'the LOW_RANK decomposition requires a spin-independent '
@@ -90,33 +96,14 @@ def get_chemist_two_body_coefficients(two_body_coefficients, spin_basis=True):
         )
         chemist_two_body_coefficients = numpy.transpose(symmetrized, [0, 3, 1, 2])
 
-    # Determine a one body correction in the spin basis from spatial basis.
-    one_body_correction = numpy.zeros((2 * n_orbitals, 2 * n_orbitals), complex)
-    for p, q, r, s in itertools.product(range(n_orbitals), repeat=4):
-        for sigma, tau in itertools.product(range(2), repeat=2):
-            if (q == r) and (sigma == tau):
-                one_body_correction[2 * p + sigma, 2 * s + tau] -= chemist_two_body_coefficients[
-                    p, q, r, s
-                ]
+    # Determine a one body correction in the spin basis from spatial basis:
+    # moving a_q past a^dagger_r gives -delta_{qr} sum_q g[p,q,q,s] a^dagger_{p sigma} a_{s sigma}.
+    one_body_correction = -numpy.kron(
+        numpy.einsum('pqqs->ps', chemist_two_body_coefficients), numpy.eye(2)
+    ).astype(complex)
 
     # Return.
     return one_body_correction, chemist_two_body_coefficients
-
-
-def _antisymmetrize(two_body_coefficients):
-    r"""Return the antisymmetric part of a two-body tensor.
-
-    Two tensors describe the same operator
-    $\sum_{pqrs} h_{pqrs} a^\dagger_p a^\dagger_q a_r a_s$
-    if and only if their antisymmetric parts are equal.
-    """
-    h = two_body_coefficients
-    return 0.25 * (
-        h
-        - numpy.transpose(h, [1, 0, 2, 3])
-        - numpy.transpose(h, [0, 1, 3, 2])
-        + numpy.transpose(h, [1, 0, 3, 2])
-    )
 
 
 def _spatial_chemist_coefficients(two_body_coefficients):
@@ -151,21 +138,52 @@ def _spatial_chemist_coefficients(two_body_coefficients):
     return 0.5 * numpy.transpose(opposite_spin, [0, 3, 1, 2])
 
 
-def _spin_free_two_body_tensor(chemist_two_body_coefficients):
-    r"""Return the spin-orbital tensor of a spatial chemist tensor.
+def _spin_free_residual(two_body_coefficients, chemist_two_body_coefficients):
+    r"""Return how far a spin-orbital tensor is from the spin-free form of g.
 
-    This is the inverse of `_spatial_chemist_coefficients`: given $g_{pqrs}$,
-    it returns the $h$ for which
-    $\sum h_{PQRS} a^\dagger_P a^\dagger_Q a_R a_S$ is the two-body part of
+    Two tensors describe the same operator
+    $\sum_{PQRS} h_{PQRS} a^\dagger_P a^\dagger_Q a_R a_S$
+    if and only if their antisymmetric parts,
+    $\frac{1}{4}(h_{PQRS} - h_{QPRS} - h_{PQSR} + h_{QPSR})$, are equal.
+    This compares the antisymmetric part of the input with that of the
+    two-body part of
     $\sum_{pqrs} g_{pqrs} \sum_{\sigma \tau}
-    a^\dagger_{p\sigma} a_{q\sigma} a^\dagger_{r\tau} a_{s\tau}$.
+    a^\dagger_{p\sigma} a_{q\sigma} a^\dagger_{r\tau} a_{s\tau}$,
+    over every entry of the full spin-orbital tensor. Because both sides are
+    antisymmetrized, the result does not depend on the index order used to
+    store the input.
+
+    The comparison is done one spin block at a time, so the extra memory is a
+    few blocks of size $(N/2)^4$ rather than copies of the full $N^4$ tensor.
+
+    Args:
+        two_body_coefficients (ndarray): the N x N x N x N spin-orbital tensor.
+        chemist_two_body_coefficients (ndarray): the N/2 x N/2 x N/2 x N/2
+            spatial chemist tensor $g_{pqrs}$.
+
+    Returns:
+        The largest absolute entry of the difference of antisymmetric parts.
     """
-    n_orbitals = chemist_two_body_coefficients.shape[0]
-    spin_identity = numpy.eye(2)
-    chemist_spin_orbital = numpy.einsum(
-        'pqrs,ab,cd->paqbrcsd', chemist_two_body_coefficients, spin_identity, spin_identity
-    ).reshape((2 * n_orbitals,) * 4)
-    return numpy.transpose(chemist_spin_orbital, [0, 2, 3, 1])
+    # In the spin-free tensor, entry [p sigma, r tau, s tau, q sigma] is
+    # g[p, q, r, s]; every other spin block is zero.
+    spin_free_block = numpy.transpose(chemist_two_body_coefficients, [0, 2, 3, 1])
+
+    def difference(spins):
+        block = two_body_coefficients[tuple(slice(spin, None, 2) for spin in spins)]
+        if spins[0] == spins[3] and spins[1] == spins[2]:
+            return block - spin_free_block
+        return block
+
+    largest = 0.0
+    for s0, s1, s2, s3 in itertools.product(range(2), repeat=4):
+        antisymmetric_block = 0.25 * (
+            difference((s0, s1, s2, s3))
+            - numpy.transpose(difference((s1, s0, s2, s3)), [1, 0, 2, 3])
+            - numpy.transpose(difference((s0, s1, s3, s2)), [0, 1, 3, 2])
+            + numpy.transpose(difference((s1, s0, s3, s2)), [1, 0, 3, 2])
+        )
+        largest = max(largest, float(numpy.amax(numpy.absolute(antisymmetric_block))))
+    return largest
 
 
 def low_rank_two_body_decomposition(

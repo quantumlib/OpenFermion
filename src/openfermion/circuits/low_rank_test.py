@@ -459,6 +459,27 @@ class IndexOrderTest(unittest.TestCase):
                 _, chemist_tensor = get_chemist_two_body_coefficients(h)
                 numpy.testing.assert_allclose(chemist_tensor, old_chemist_tensor, atol=1e-12)
 
+    def test_terms_outside_the_opposite_spin_block_are_checked(self):
+        # The spatial tensor is read from the opposite-spin block, so the check
+        # must look at the whole tensor. Spin orbital 2p is alpha, 2p + 1 is beta.
+        same_spin_only = FermionOperator('2^ 0^ 2 0')  # -n_{0 alpha} n_{1 alpha}
+        spin_changing = FermionOperator('2^ 0^ 4 1') + FermionOperator('1^ 4^ 0 2')
+        for operator in [same_spin_only, spin_changing]:
+            with self.subTest(operator=str(operator)):
+                two_body_tensor = get_interaction_operator(operator, n_qubits=6).two_body_tensor
+                with self.assertRaisesRegex(ValueError, 'spin-symmetric'):
+                    get_chemist_two_body_coefficients(two_body_tensor)
+
+    def test_odd_number_of_spin_orbitals_raises(self):
+        # Spin orbital 4 is the alpha orbital of spatial orbital 2, so this
+        # tensor has 5 spin orbitals. The term on orbital 4 used to be ignored
+        # without an error.
+        operator = FermionOperator('4^ 1^ 4 1')
+        two_body_tensor = get_interaction_operator(operator).two_body_tensor
+        self.assertEqual(two_body_tensor.shape[0], 5)
+        with self.assertRaisesRegex(ValueError, 'even number of spin orbitals'):
+            get_chemist_two_body_coefficients(two_body_tensor)
+
     def test_heisenberg_exchange_is_supported(self):
         # S_0 . S_1 is spin-independent (SU(2) invariant), so it can be
         # decomposed, unlike the bare spin-flip term in SpinExchangeTest.
