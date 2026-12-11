@@ -710,8 +710,24 @@ class SymbolicOperator(metaclass=abc.ABCMeta):
             abs_tol(float): Absolute tolerance, must be at least 0.0
         """
         new_terms = {}
-        for term in self.terms:
-            coeff = self.terms[term]
+        for term, coeff in self.terms.items():
+            t = type(coeff)
+            if t is float:
+                if abs(coeff) > abs_tol:
+                    new_terms[term] = coeff
+                continue
+            if t is complex:
+                im = coeff.imag
+                re = coeff.real
+                if abs(im) <= abs_tol:
+                    if abs(re) > abs_tol:
+                        new_terms[term] = re
+                elif abs(re) <= abs_tol:
+                    if abs(im) > abs_tol:
+                        new_terms[term] = 1.0j * im
+                elif abs(coeff) > abs_tol:
+                    new_terms[term] = coeff
+                continue
 
             if isinstance(coeff, sympy.Expr):
                 if sympy.simplify(sympy.im(coeff) <= abs_tol) == True:
