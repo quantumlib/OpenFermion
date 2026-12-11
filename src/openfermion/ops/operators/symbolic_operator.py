@@ -444,10 +444,15 @@ class SymbolicOperator(metaclass=abc.ABCMeta):
             TypeError: Cannot add invalid type.
         """
         if isinstance(addend, type(self)):
-            for term in addend.terms:
-                self.terms[term] = self.terms.get(term, 0) + addend.terms[term]
-                if self._issmall(self.terms[term]):
-                    del self.terms[term]
+            terms = self.terms
+            terms_get = terms.get
+            issmall = self._issmall
+            for term, coeff in addend.terms.items():
+                val = terms_get(term, 0) + coeff
+                if issmall(val):
+                    terms.pop(term, None)
+                else:
+                    terms[term] = val
         elif isinstance(addend, COEFFICIENT_TYPES):
             self.constant += addend
         else:
@@ -491,10 +496,15 @@ class SymbolicOperator(metaclass=abc.ABCMeta):
             TypeError: Cannot subtract invalid type.
         """
         if isinstance(subtrahend, type(self)):
-            for term in subtrahend.terms:
-                self.terms[term] = self.terms.get(term, 0) - subtrahend.terms[term]
-                if self._issmall(self.terms[term]):
-                    del self.terms[term]
+            terms = self.terms
+            terms_get = terms.get
+            issmall = self._issmall
+            for term, coeff in subtrahend.terms.items():
+                val = terms_get(term, 0) - coeff
+                if issmall(val):
+                    terms.pop(term, None)
+                else:
+                    terms[term] = val
         elif isinstance(subtrahend, COEFFICIENT_TYPES):
             self.constant -= subtrahend
         else:
