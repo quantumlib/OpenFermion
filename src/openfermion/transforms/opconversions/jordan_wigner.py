@@ -234,16 +234,50 @@ def _jordan_wigner_fermion_operator(operator):
     transformed_operator.terms = terms
     return transformed_operator
 
+_POW_I = (1, 1j, -1, -1j)
+
+
 def _jordan_wigner_majorana_operator(operator):
-    transformed_operator = QubitOperator()
-    for term, coeff in operator.terms.items():
-        transformed_term = QubitOperator((), coeff)
+    # Each Majorana operator is a single Pauli string in M(x, z) = X^x Z^z:
+    #   gamma_{2q}   = M(1<<q, (1<<q)-1)
+    #   gamma_{2q+1} = i * M(1<<q, (1<<(q+1))-1)
+    op_terms = operator.terms
+    if not op_terms:
+        return QubitOperator()
+
+    result_xz = {}
+    res_get = result_xz.get
+    for term, coeff in op_terms.items():
+        x = 0
+        z = 0
+        # Phase exponent of i (mod 4)
+        phase_exp = 0
         for majorana_index in term:
-            q, b = divmod(majorana_index, 2)
-            z_string = tuple((i, 'Z') for i in range(q))
-            bit_flip_op = 'Y' if b else 'X'
-            transformed_term *= QubitOperator(z_string + ((q, bit_flip_op),))
-        transformed_operator += transformed_term
+            q = majorana_index >> 1
+            b = majorana_index & 1
+            xq = 1 << q
+            if z & xq:
+                phase_exp += 2
+            x ^= xq
+            if b:
+                z ^= (xq << 1) - 1
+                phase_exp += 1
+            else:
+                z ^= xq - 1
+        c = coeff * _POW_I[phase_exp & 3]
+        k = (x, z)
+        result_xz[k] = res_get(k, 0) + c
+
+    issmall = QubitOperator._issmall
+    terms = {}
+    for (x, z), c in result_xz.items():
+        if issmall(c):
+            continue
+        phase = _M_TO_PAULI_PHASE[(x & z).bit_count() & 3]
+        terms[_xz_to_pauli_tuple(x, z)] = c * phase
+
+    transformed_operator = QubitOperator()
+    transformed_operator.terms = terms
     return transformed_operator
 
 
