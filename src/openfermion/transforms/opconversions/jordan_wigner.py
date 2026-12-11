@@ -80,80 +80,159 @@ def _xz_to_pauli_tuple(x_mask, z_mask):
 def _jordan_wigner_fermion_operator(operator):
     # Work in the M(x, z) = X^x Z^z basis where M(x1, z1) * M(x2, z2) =
     # (-1)^popcount(z1 & x2) * M(x1 ^ x2, z1 ^ z2).
-    # In this basis, a_j^dag = 0.5 * (M(1<<j, (1<<j)-1) + M(1<<j, (1<<(j+1))-1))
-    # and a_j = 0.5 * (M(1<<j, (1<<j)-1) - M(1<<j, (1<<(j+1))-1)),
-    # since Y_j = i X_j Z_j.
-    result_xz = {}
-    ladder_cache = {}
+    # In this basis, a_j^dag = 0.5 * (M(1<<j, z_lt) + M(1<<j, z_le))
+    # and a_j = 0.5 * (M(1<<j, z_lt) - M(1<<j, z_le)), since Y_j = i X_j Z_j.
+    # Because every ladder factor contributes a single x bit (1<<j), all 2^m
+    # products from one term share the same x_mask = XOR_k (1<<j_k).
+    op_terms = operator.terms
+    if not op_terms:
+        return QubitOperator()
 
-    for term, coeff in operator.terms.items():
-        if not term:
-            result_xz[(0, 0)] = result_xz.get((0, 0), 0) + coeff
+    max_q = -1
+    for term in op_terms:
+        for j, _ in term:
+            if j > max_q:
+                max_q = j
+    shift = max_q + 1
+    z_mask_all = (1 << shift) - 1
+
+    # Precompute bitmasks for each mode 0..max_q
+    x_bits = [1 << j for j in range(shift)]
+    z_lts = [(1 << j) - 1 for j in range(shift)]
+    z_les = [(1 << (j + 1)) - 1 for j in range(shift)]
+
+    result_xz = {}
+    res_get = result_xz.get
+
+    for term, coeff in op_terms.items():
+        n = len(term)
+        if n == 0:
+            result_xz[0] = res_get(0, 0) + coeff
             continue
 
-        # Represent current product as list of (x, z, c) or dict when large
-        acc = [(0, 0, coeff)]
-        for ladder_operator in term:
-            cached = ladder_cache.get(ladder_operator)
-            if cached is None:
-                j, action = ladder_operator
-                xj = 1 << j
-                z_lt = xj - 1
-                z_le = (xj << 1) - 1
-                c2 = 0.5 if action else -0.5
-                cached = (xj, z_lt, z_le, c2)
-                ladder_cache[ladder_operator] = cached
-            xj, z_lt, z_le, c2 = cached
+        if n == 2:
+            (j0, a0), (j1, a1) = term
+            x0 = x_bits[j0]
+            x1 = x_bits[j1]
+            xs = (x0 ^ x1) << shift
+            z0a = z_lts[j0]
+            z0b = z_les[j0]
+            z1a = z_lts[j1]
+            z1b = z_les[j1]
+            c0 = 0.25 * coeff
+            c0b = c0 if a0 else -c0
 
+            # Branch from z0a
+            ca = -c0 if (z0a & x1) else c0
+            k = xs | (z0a ^ z1a)
+            result_xz[k] = res_get(k, 0) + ca
+            k = xs | (z0a ^ z1b)
+            result_xz[k] = res_get(k, 0) + (ca if a1 else -ca)
+
+            # Branch from z0b
+            cb = -c0b if (z0b & x1) else c0b
+            k = xs | (z0b ^ z1a)
+            result_xz[k] = res_get(k, 0) + cb
+            k = xs | (z0b ^ z1b)
+            result_xz[k] = res_get(k, 0) + (cb if a1 else -cb)
+            continue
+
+        if n == 4:
+            (j0, a0), (j1, a1), (j2, a2), (j3, a3) = term
+            x0 = x_bits[j0]
+            x1 = x_bits[j1]
+            x2 = x_bits[j2]
+            x3 = x_bits[j3]
+            xs = (x0 ^ x1 ^ x2 ^ x3) << shift
+            z0a = z_lts[j0]
+            z0b = z_les[j0]
+            z1a = z_lts[j1]
+            z1b = z_les[j1]
+            z2a = z_lts[j2]
+            z2b = z_les[j2]
+            z3a = z_lts[j3]
+            z3b = z_les[j3]
+            c0 = 0.0625 * coeff
+            c0b = c0 if a0 else -c0
+
+            ca = -c0 if (z0a & x1) else c0
+            cb = -c0b if (z0b & x1) else c0b
+
+            # 4 states after first 2 factors
+            s_z0 = z0a ^ z1a
+            s_c0 = ca
+            s_z1 = z0a ^ z1b
+            s_c1 = ca if a1 else -ca
+            s_z2 = z0b ^ z1a
+            s_c2 = cb
+            s_z3 = z0b ^ z1b
+            s_c3 = cb if a1 else -cb
+
+            for sz, sc in ((s_z0, s_c0), (s_z1, s_c1), (s_z2, s_c2), (s_z3, s_c3)):
+                c2 = -sc if (sz & x2) else sc
+                z2_0 = sz ^ z2a
+                z2_1 = sz ^ z2b
+                c2_1 = c2 if a2 else -c2
+
+                c3 = -c2 if (z2_0 & x3) else c2
+                k = xs | (z2_0 ^ z3a)
+                result_xz[k] = res_get(k, 0) + c3
+                k = xs | (z2_0 ^ z3b)
+                result_xz[k] = res_get(k, 0) + (c3 if a3 else -c3)
+
+                c3b = -c2_1 if (z2_1 & x3) else c2_1
+                k = xs | (z2_1 ^ z3a)
+                result_xz[k] = res_get(k, 0) + c3b
+                k = xs | (z2_1 ^ z3b)
+                result_xz[k] = res_get(k, 0) + (c3b if a3 else -c3b)
+            continue
+
+        # General length n
+        x_total = 0
+        for j, _ in term:
+            x_total ^= x_bits[j]
+        xs = x_total << shift
+
+        acc = [(0, coeff * (0.5 ** n))]
+        for j, action in term:
+            xj = x_bits[j]
+            z_lt = z_lts[j]
+            z_le = z_les[j]
             if len(acc) <= 16:
                 nxt = []
-                for x1, z1, c1 in acc:
-                    nx = x1 ^ xj
-                    # Parity of (z1 & xj) is just whether bit j is set in z1!
-                    if z1 & xj:
-                        c_base = -0.5 * c1
-                        c_y = -c2 * c1
-                    else:
-                        c_base = 0.5 * c1
-                        c_y = c2 * c1
-                    nxt.append((nx, z1 ^ z_lt, c_base))
-                    nxt.append((nx, z1 ^ z_le, c_y))
+                for z1, c1 in acc:
+                    ce = -c1 if (z1 & xj) else c1
+                    nxt.append((z1 ^ z_lt, ce))
+                    nxt.append((z1 ^ z_le, ce if action else -ce))
                 acc = nxt
             else:
                 nxt_dict = {}
-                for x1, z1, c1 in acc:
-                    nx = x1 ^ xj
-                    if z1 & xj:
-                        c_base = -0.5 * c1
-                        c_y = -c2 * c1
-                    else:
-                        c_base = 0.5 * c1
-                        c_y = c2 * c1
-                    k1 = (nx, z1 ^ z_lt)
-                    nxt_dict[k1] = nxt_dict.get(k1, 0) + c_base
-                    k2 = (nx, z1 ^ z_le)
-                    nxt_dict[k2] = nxt_dict.get(k2, 0) + c_y
-                acc = [(x, z, c) for (x, z), c in nxt_dict.items() if c]
+                nxt_get = nxt_dict.get
+                for z1, c1 in acc:
+                    ce = -c1 if (z1 & xj) else c1
+                    z_a = z1 ^ z_lt
+                    nxt_dict[z_a] = nxt_get(z_a, 0) + ce
+                    z_b = z1 ^ z_le
+                    nxt_dict[z_b] = nxt_get(z_b, 0) + (ce if action else -ce)
+                acc = [(z, c) for z, c in nxt_dict.items() if c]
 
-        for x, z, c in acc:
-            k = (x, z)
-            if k in result_xz:
-                result_xz[k] += c
-            else:
-                result_xz[k] = c
+        for z, c in acc:
+            k = xs | z
+            result_xz[k] = res_get(k, 0) + c
 
     issmall = QubitOperator._issmall
     terms = {}
-    for (x, z), c in result_xz.items():
+    for k, c in result_xz.items():
         if issmall(c):
             continue
+        x = k >> shift
+        z = k & z_mask_all
         phase = _M_TO_PAULI_PHASE[(x & z).bit_count() & 3]
         terms[_xz_to_pauli_tuple(x, z)] = c * phase
 
     transformed_operator = QubitOperator()
     transformed_operator.terms = terms
     return transformed_operator
-
 
 def _jordan_wigner_majorana_operator(operator):
     transformed_operator = QubitOperator()
