@@ -159,6 +159,31 @@ def _transform_operator_term(term, coefficient, n_qubits):
     return inline_product(factors=transformed_ladder_ops, seed=QubitOperator((), coefficient))
 
 
+_M_TO_PAULI_PHASE = (1, -1j, -1, 1j)
+
+
+def _xz_to_pauli_tuple(x_mask, z_mask):
+    """Convert symplectic bitmasks (x_mask, z_mask) to a sorted Pauli tuple."""
+    both = x_mask | z_mask
+    factors = []
+    while both:
+        lsb = both & -both
+        idx = lsb.bit_length() - 1
+        if x_mask & lsb:
+            factors.append((idx, 'Y' if (z_mask & lsb) else 'X'))
+        else:
+            factors.append((idx, 'Z'))
+        both ^= lsb
+    return tuple(factors)
+
+
+def _set_to_mask(indices):
+    m = 0
+    for i in indices:
+        m |= 1 << i
+    return m
+
+
 def _bravyi_kitaev_fermion_operator(operator, n_qubits):
     # Compute the number of qubits.
     N = count_qubits(operator)
@@ -167,31 +192,159 @@ def _bravyi_kitaev_fermion_operator(operator, n_qubits):
     if n_qubits < N:
         raise ValueError('Invalid number of qubits specified.')
 
-    # Cache the at-most 2*n_qubits transformed ladder operators and accumulate
-    # directly into a single QubitOperator terms dict.
-    ladder_cache = {}
-    result_terms = {}
-    for term, coefficient in operator.terms.items():
-        if not term:
-            result_terms[()] = result_terms.get((), 0.0) + coefficient
+    op_terms = operator.terms
+    if not op_terms:
+        return QubitOperator()
+
+    if n_qubits == 0:
+        result = QubitOperator()
+        c = op_terms.get((), 0)
+        if not QubitOperator._issmall(c):
+            result.terms = {(): c}
+        return result
+
+    shift = n_qubits
+    z_mask_all = (1 << shift) - 1
+
+    # Precompute symplectic M(x, z) = X^x Z^z bitmasks for each mode 0..n_qubits-1.
+    # For mode j, update_set >= j and parity_set, occupation_set <= j, so
+    # x_mask & z1_mask == 0 and x_mask & z2_mask == (1<<j) (single Y at j).
+    # Hence a_j^dag = 0.5*(M(x, z1) + M(x, z2)), a_j = 0.5*(M(x, z1) - M(x, z2)).
+    x_masks = [0] * n_qubits
+    z1_masks = [0] * n_qubits
+    z2_masks = [0] * n_qubits
+    for j in range(n_qubits):
+        u_set = _update_set(j, n_qubits)
+        u_set.add(j)
+        o_set = _occupation_set(j)
+        p_set = _parity_set(j)
+        x_masks[j] = _set_to_mask(u_set)
+        z1_masks[j] = _set_to_mask(p_set)
+        z2_masks[j] = _set_to_mask((p_set ^ o_set) | {j})
+
+    result_xz = {}
+    res_get = result_xz.get
+
+    for term, coeff in op_terms.items():
+        n = len(term)
+        if n == 0:
+            result_xz[0] = res_get(0, 0) + coeff
             continue
-        acc = QubitOperator()
-        acc.terms = {(): coefficient}
-        for ladder_operator in term:
-            op = ladder_cache.get(ladder_operator)
-            if op is None:
-                op = _transform_ladder_operator(ladder_operator, n_qubits)
-                ladder_cache[ladder_operator] = op
-            acc *= op
-        for q_term, q_coeff in acc.terms.items():
-            if q_term in result_terms:
-                result_terms[q_term] += q_coeff
+
+        if n == 2:
+            (j0, a0), (j1, a1) = term
+            x0 = x_masks[j0]
+            x1 = x_masks[j1]
+            xs = (x0 ^ x1) << shift
+            z0a = z1_masks[j0]
+            z0b = z2_masks[j0]
+            z1a = z1_masks[j1]
+            z1b = z2_masks[j1]
+            c0 = 0.25 * coeff
+            c0b = c0 if a0 else -c0
+
+            ca = -c0 if ((z0a & x1).bit_count() & 1) else c0
+            k = xs | (z0a ^ z1a)
+            result_xz[k] = res_get(k, 0) + ca
+            k = xs | (z0a ^ z1b)
+            result_xz[k] = res_get(k, 0) + (ca if a1 else -ca)
+
+            cb = -c0b if ((z0b & x1).bit_count() & 1) else c0b
+            k = xs | (z0b ^ z1a)
+            result_xz[k] = res_get(k, 0) + cb
+            k = xs | (z0b ^ z1b)
+            result_xz[k] = res_get(k, 0) + (cb if a1 else -cb)
+            continue
+
+        if n == 4:
+            (j0, a0), (j1, a1), (j2, a2), (j3, a3) = term
+            x0 = x_masks[j0]
+            x1 = x_masks[j1]
+            x2 = x_masks[j2]
+            x3 = x_masks[j3]
+            xs = (x0 ^ x1 ^ x2 ^ x3) << shift
+            z0a = z1_masks[j0]
+            z0b = z2_masks[j0]
+            z1a = z1_masks[j1]
+            z1b = z2_masks[j1]
+            z2a = z1_masks[j2]
+            z2b = z2_masks[j2]
+            z3a = z1_masks[j3]
+            z3b = z2_masks[j3]
+            c0 = 0.0625 * coeff
+            c0b = c0 if a0 else -c0
+
+            ca = -c0 if ((z0a & x1).bit_count() & 1) else c0
+            cb = -c0b if ((z0b & x1).bit_count() & 1) else c0b
+
+            for sz, sc in (
+                (z0a ^ z1a, ca),
+                (z0a ^ z1b, ca if a1 else -ca),
+                (z0b ^ z1a, cb),
+                (z0b ^ z1b, cb if a1 else -cb),
+            ):
+                c2 = -sc if ((sz & x2).bit_count() & 1) else sc
+                z2_0 = sz ^ z2a
+                z2_1 = sz ^ z2b
+                c2_1 = c2 if a2 else -c2
+
+                c3 = -c2 if ((z2_0 & x3).bit_count() & 1) else c2
+                k = xs | (z2_0 ^ z3a)
+                result_xz[k] = res_get(k, 0) + c3
+                k = xs | (z2_0 ^ z3b)
+                result_xz[k] = res_get(k, 0) + (c3 if a3 else -c3)
+
+                c3b = -c2_1 if ((z2_1 & x3).bit_count() & 1) else c2_1
+                k = xs | (z2_1 ^ z3a)
+                result_xz[k] = res_get(k, 0) + c3b
+                k = xs | (z2_1 ^ z3b)
+                result_xz[k] = res_get(k, 0) + (c3b if a3 else -c3b)
+            continue
+
+        x_total = 0
+        for j, _ in term:
+            x_total ^= x_masks[j]
+        xs = x_total << shift
+
+        acc = [(0, coeff * (0.5 ** n))]
+        for j, action in term:
+            xj = x_masks[j]
+            z_a = z1_masks[j]
+            z_b = z2_masks[j]
+            if len(acc) <= 16:
+                nxt = []
+                for z1, c1 in acc:
+                    ce = -c1 if ((z1 & xj).bit_count() & 1) else c1
+                    nxt.append((z1 ^ z_a, ce))
+                    nxt.append((z1 ^ z_b, ce if action else -ce))
+                acc = nxt
             else:
-                result_terms[q_term] = q_coeff
+                nxt_dict = {}
+                nxt_get = nxt_dict.get
+                for z1, c1 in acc:
+                    ce = -c1 if ((z1 & xj).bit_count() & 1) else c1
+                    za = z1 ^ z_a
+                    nxt_dict[za] = nxt_get(za, 0) + ce
+                    zb = z1 ^ z_b
+                    nxt_dict[zb] = nxt_get(zb, 0) + (ce if action else -ce)
+                acc = [(z, c) for z, c in nxt_dict.items() if c]
+
+        for z, c in acc:
+            k = xs | z
+            result_xz[k] = res_get(k, 0) + c
+
+    issmall = QubitOperator._issmall
+    terms = {}
+    for k, c in result_xz.items():
+        if issmall(c):
+            continue
+        x = k >> shift
+        z = k & z_mask_all
+        phase = _M_TO_PAULI_PHASE[(x & z).bit_count() & 3]
+        terms[_xz_to_pauli_tuple(x, z)] = c * phase
 
     result = QubitOperator()
-    result.terms = result_terms
-    result.compress()
+    result.terms = terms
     return result
 
 
