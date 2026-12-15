@@ -112,6 +112,14 @@ def _jordan_wigner_fermion_operator(operator):
 
         if n == 2:
             (j0, a0), (j1, a1) = term
+            if j0 == j1:
+                if a0 == a1:
+                    continue
+                c_half = 0.5 * coeff
+                result_xz[0] = res_get(0, 0) + c_half
+                k = x_bits[j0]
+                result_xz[k] = res_get(k, 0) + (-c_half if a0 else c_half)
+                continue
             x0 = x_bits[j0]
             x1 = x_bits[j1]
             xs = (x0 ^ x1) << shift
@@ -139,84 +147,83 @@ def _jordan_wigner_fermion_operator(operator):
 
         if n == 4:
             (j0, a0), (j1, a1), (j2, a2), (j3, a3) = term
-            x0 = x_bits[j0]
-            x1 = x_bits[j1]
-            x2 = x_bits[j2]
-            x3 = x_bits[j3]
-            xs = (x0 ^ x1 ^ x2 ^ x3) << shift
-            z0a = z_lts[j0]
-            z0b = z_les[j0]
-            z1a = z_lts[j1]
-            z1b = z_les[j1]
-            z2a = z_lts[j2]
-            z2b = z_les[j2]
-            z3a = z_lts[j3]
-            z3b = z_les[j3]
-            c0 = 0.0625 * coeff
-            c0b = c0 if a0 else -c0
+            if (j0 == j1 and a0 == a1) or (j1 == j2 and a1 == a2) or (j2 == j3 and a2 == a3):
+                continue
+            if j0 != j1 and j0 != j2 and j0 != j3 and j1 != j2 and j1 != j3 and j2 != j3:
+                x0 = x_bits[j0]
+                x1 = x_bits[j1]
+                x2 = x_bits[j2]
+                x3 = x_bits[j3]
+                xs = (x0 ^ x1 ^ x2 ^ x3) << shift
+                z0a = z_lts[j0]
+                z0b = z_les[j0]
+                z1a = z_lts[j1]
+                z1b = z_les[j1]
+                z2a = z_lts[j2]
+                z2b = z_les[j2]
+                z3a = z_lts[j3]
+                z3b = z_les[j3]
+                c0 = 0.0625 * coeff
+                c0b = c0 if a0 else -c0
 
-            ca = -c0 if (z0a & x1) else c0
-            cb = -c0b if (z0b & x1) else c0b
+                ca = -c0 if (z0a & x1) else c0
+                cb = -c0b if (z0b & x1) else c0b
 
-            # 4 states after first 2 factors
-            s_z0 = z0a ^ z1a
-            s_c0 = ca
-            s_z1 = z0a ^ z1b
-            s_c1 = ca if a1 else -ca
-            s_z2 = z0b ^ z1a
-            s_c2 = cb
-            s_z3 = z0b ^ z1b
-            s_c3 = cb if a1 else -cb
+                # 4 states after first 2 factors
+                s_z0 = z0a ^ z1a
+                s_c0 = ca
+                s_z1 = z0a ^ z1b
+                s_c1 = ca if a1 else -ca
+                s_z2 = z0b ^ z1a
+                s_c2 = cb
+                s_z3 = z0b ^ z1b
+                s_c3 = cb if a1 else -cb
 
-            for sz, sc in ((s_z0, s_c0), (s_z1, s_c1), (s_z2, s_c2), (s_z3, s_c3)):
-                c2 = -sc if (sz & x2) else sc
-                z2_0 = sz ^ z2a
-                z2_1 = sz ^ z2b
-                c2_1 = c2 if a2 else -c2
+                for sz, sc in ((s_z0, s_c0), (s_z1, s_c1), (s_z2, s_c2), (s_z3, s_c3)):
+                    c2 = -sc if (sz & x2) else sc
+                    z2_0 = sz ^ z2a
+                    z2_1 = sz ^ z2b
+                    c2_1 = c2 if a2 else -c2
 
-                c3 = -c2 if (z2_0 & x3) else c2
-                k = xs | (z2_0 ^ z3a)
-                result_xz[k] = res_get(k, 0) + c3
-                k = xs | (z2_0 ^ z3b)
-                result_xz[k] = res_get(k, 0) + (c3 if a3 else -c3)
+                    c3 = -c2 if (z2_0 & x3) else c2
+                    k = xs | (z2_0 ^ z3a)
+                    result_xz[k] = res_get(k, 0) + c3
+                    k = xs | (z2_0 ^ z3b)
+                    result_xz[k] = res_get(k, 0) + (c3 if a3 else -c3)
 
-                c3b = -c2_1 if (z2_1 & x3) else c2_1
-                k = xs | (z2_1 ^ z3a)
-                result_xz[k] = res_get(k, 0) + c3b
-                k = xs | (z2_1 ^ z3b)
-                result_xz[k] = res_get(k, 0) + (c3b if a3 else -c3b)
-            continue
+                    c3b = -c2_1 if (z2_1 & x3) else c2_1
+                    k = xs | (z2_1 ^ z3a)
+                    result_xz[k] = res_get(k, 0) + c3b
+                    k = xs | (z2_1 ^ z3b)
+                    result_xz[k] = res_get(k, 0) + (c3b if a3 else -c3b)
+                continue
 
-        # General length n
+        # General length n (and n == 4 with repeated mode indices):
+        # collapse duplicate z masks per term before adding into result_xz so
+        # canceling branches do not introduce floating-point drift.
         x_total = 0
         for j, _ in term:
             x_total ^= x_bits[j]
         xs = x_total << shift
 
-        acc = [(0, coeff * (0.5**n))]
+        acc = {0: coeff * (0.5**n)}
         for j, action in term:
             xj = x_bits[j]
             z_lt = z_lts[j]
             z_le = z_les[j]
-            if len(acc) <= 16:
-                nxt = []
-                for z1, c1 in acc:
-                    ce = -c1 if (z1 & xj) else c1
-                    nxt.append((z1 ^ z_lt, ce))
-                    nxt.append((z1 ^ z_le, ce if action else -ce))
-                acc = nxt
-            else:
-                nxt_dict = {}
-                nxt_get = nxt_dict.get
-                for z1, c1 in acc:
-                    ce = -c1 if (z1 & xj) else c1
-                    z_a = z1 ^ z_lt
-                    nxt_dict[z_a] = nxt_get(z_a, 0) + ce
-                    z_b = z1 ^ z_le
-                    nxt_dict[z_b] = nxt_get(z_b, 0) + (ce if action else -ce)
-                acc = [(z, c) for z, c in nxt_dict.items() if c]
+            nxt = {}
+            nxt_get = nxt.get
+            for z1, c1 in acc.items():
+                ce = -c1 if (z1 & xj) else c1
+                z_a = z1 ^ z_lt
+                nxt[z_a] = nxt_get(z_a, 0) + ce
+                z_b = z1 ^ z_le
+                nxt[z_b] = nxt_get(z_b, 0) + (ce if action else -ce)
+            acc = {z: c for z, c in nxt.items() if c}
+            if not acc:
+                break
 
-        for z, c in acc:
+        for z, c in acc.items():
             k = xs | z
             result_xz[k] = res_get(k, 0) + c
 
