@@ -363,7 +363,7 @@ def _bravyi_kitaev_fermion_operator(operator, n_qubits):
             x_total ^= x_masks[j]
         xs = x_total << shift
 
-        acc = [(0, coeff * (0.5 ** n))]
+        acc = [(0, coeff * (0.5**n))]
         for j, action in term:
             xj = x_masks[j]
             z_a = z1_masks[j]

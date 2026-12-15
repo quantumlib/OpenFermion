@@ -153,8 +153,6 @@ def normal_ordered(operator, hbar=1.0):
     return ordered_operator
 
 
-
-
 def _normal_ordered_ladder_into(term, coefficient, parity, result_terms):
     """Accumulate normal-ordered ladder term directly into result_terms dict."""
     n = len(term)

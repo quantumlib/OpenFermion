@@ -193,7 +193,7 @@ def _jordan_wigner_fermion_operator(operator):
             x_total ^= x_bits[j]
         xs = x_total << shift
 
-        acc = [(0, coeff * (0.5 ** n))]
+        acc = [(0, coeff * (0.5**n))]
         for j, action in term:
             xj = x_bits[j]
             z_lt = z_lts[j]
@@ -233,6 +233,7 @@ def _jordan_wigner_fermion_operator(operator):
     transformed_operator = QubitOperator()
     transformed_operator.terms = terms
     return transformed_operator
+
 
 _POW_I = (1, 1j, -1, -1j)
 
