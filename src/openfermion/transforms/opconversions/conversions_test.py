@@ -252,3 +252,14 @@ class RaisesSympyExceptionTest(unittest.TestCase):
         operator = FermionOperator('0^', sympy.Symbol('x'))
         with self.assertRaises(TypeError):
             check_no_sympy(operator)
+
+
+def test_polynomial_tensor_to_fermion_operator_general_klen():
+    from openfermion.ops.representations import PolynomialTensor
+
+    three_body = numpy.zeros((2, 2, 2, 2, 2, 2))
+    three_body[0, 1, 0, 1, 0, 1] = 1.5
+    three_body[1, 0, 1, 0, 1, 0] = 1e-16
+    pt = PolynomialTensor({(1, 0, 1, 0, 1, 0): three_body})
+    expected = FermionOperator(((0, 1), (1, 0), (0, 1), (1, 0), (0, 1), (1, 0)), 1.5)
+    assert get_fermion_operator(pt) == expected
