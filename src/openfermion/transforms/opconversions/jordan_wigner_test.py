@@ -412,3 +412,17 @@ def test_jordan_wigner_majorana_op_consistent():
         + MajoranaOperator((0, 4))
     )
     assert jordan_wigner(op) == jordan_wigner(get_fermion_operator(op))
+
+
+def test_jordan_wigner_edge_cases():
+    # Nilpotent 2-operator fermion terms (Pauli exclusion)
+    assert jordan_wigner(FermionOperator('0^ 0^')) == QubitOperator()
+    assert jordan_wigner(FermionOperator('0 0')) == QubitOperator()
+
+    # Empty and zero-coefficient MajoranaOperator
+    assert jordan_wigner(MajoranaOperator()) == QubitOperator()
+    assert jordan_wigner(MajoranaOperator((0, 1), 0.0)) == QubitOperator()
+
+    # Unsorted Majorana term via from_dict exercises anticommutation phase flip
+    unsorted_op = MajoranaOperator.from_dict({(2, 0): 1.0})
+    assert jordan_wigner(unsorted_op) == -jordan_wigner(MajoranaOperator((0, 2)))

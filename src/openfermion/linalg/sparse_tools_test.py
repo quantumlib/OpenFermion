@@ -1888,3 +1888,22 @@ class GetSparseOperatorDiagonalCoulombHamiltonianTest(unittest.TestCase):
         if diff.nnz:
             discrepancy = max(abs(diff.data))
         self.assertAlmostEqual(discrepancy, 0.0)
+
+
+def test_parity_signs_large_z_mask():
+    from openfermion.linalg.sparse_tools import _parity_signs
+
+    rows = numpy.array([0, 1, 65536, 65537, (1 << 17) | (1 << 8) | 1], dtype=numpy.int64)
+    z_mask = (1 << 17) | (1 << 16) | (1 << 8) | 1
+    expected = numpy.array(
+        [1.0 if bin(int(r) & z_mask).count('1') % 2 == 0 else -1.0 for r in rows]
+    )
+    numpy.testing.assert_array_equal(_parity_signs(rows, z_mask), expected)
+
+
+def test_qubit_operator_sparse_empty():
+    from openfermion.linalg.sparse_tools import qubit_operator_sparse
+
+    mat = qubit_operator_sparse(QubitOperator(), n_qubits=2)
+    assert mat.shape == (4, 4)
+    assert mat.nnz == 0

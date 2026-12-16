@@ -236,9 +236,6 @@ def qubit_operator_sparse(qubit_operator, n_qubits=None):
             row_list.append(r_nz)
             column_list.append(r_nz if x_mask == 0 else (r_nz ^ x_mask))
 
-    if not values_list:
-        return scipy.sparse.csc_matrix((n_hilbert, n_hilbert), dtype=complex)
-
     data = numpy.concatenate(values_list) if len(values_list) > 1 else values_list[0]
     row_idx = numpy.concatenate(row_list) if len(row_list) > 1 else row_list[0]
     col_idx = numpy.concatenate(column_list) if len(column_list) > 1 else column_list[0]

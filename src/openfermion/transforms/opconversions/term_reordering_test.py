@@ -275,3 +275,8 @@ class TestReorder(unittest.TestCase):
             self.assertEqual(reordered.terms, operator.terms)
             self.assertEqual(up_then_down(6, 8), 3)
             self.assertEqual(up_then_down(3, 8), 5)
+
+
+def test_normal_ordered_two_body_nilpotent_fermion():
+    assert normal_ordered(FermionOperator('0^ 0^')) == FermionOperator()
+    assert normal_ordered(FermionOperator('0 0')) == FermionOperator()

@@ -310,3 +310,20 @@ class BravyiKitaevInterOpTest(unittest.TestCase):
         op1 = bravyi_kitaev(iop)
         op2 = bravyi_kitaev(get_fermion_operator(iop))
         self.assertEqual(op1, op2)
+
+
+def test_bravyi_kitaev_edge_cases():
+    # Empty operators
+    assert bravyi_kitaev(FermionOperator()) == QubitOperator()
+    assert bravyi_kitaev(MajoranaOperator()) == QubitOperator()
+
+    # Constant-only MajoranaOperator (n_qubits == 0)
+    assert bravyi_kitaev(MajoranaOperator((), 2.5)) == QubitOperator((), 2.5)
+    assert bravyi_kitaev(MajoranaOperator((), 0.0)) == QubitOperator()
+
+    # Zero-coefficient Majorana term skipped in result_xz
+    assert bravyi_kitaev(MajoranaOperator((0, 1), 0.0)) == QubitOperator()
+
+    # Unsorted Majorana term via from_dict exercises anticommutation phase flip
+    unsorted_op = MajoranaOperator.from_dict({(2, 0): 1.0})
+    assert bravyi_kitaev(unsorted_op) == -bravyi_kitaev(MajoranaOperator((0, 2)))
