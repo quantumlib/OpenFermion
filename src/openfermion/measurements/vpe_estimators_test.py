@@ -66,6 +66,35 @@ def test_estimates_expectation_value_scattered_nonoise():
     assert numpy.isclose(true_expectation_value, test_expectation_value)
 
 
+def test_estimates_expectation_value_unsafe_and_custom_times():
+    evals = numpy.array([-1.0, +1.0])
+    true_amps = numpy.array([0.2, 0.8])
+    true_expectation_value = numpy.dot(evals, true_amps)
+    estimator = PhaseFitEstimator(evals, ref_eval=0.35)
+
+    for safe in (True, False):
+        times = estimator.get_simulation_points(safe=safe)
+        signal = numpy.exp(1j * numpy.outer(times, evals - estimator.ref_eval)) @ true_amps
+        assert numpy.isclose(estimator.get_expectation_value(signal), true_expectation_value)
+        assert numpy.isclose(
+            estimator.get_expectation_value(signal, safe=safe), true_expectation_value
+        )
+
+    custom_times = numpy.array([0.0, 0.7, 1.4, 2.1])
+    custom_signal = (
+        numpy.exp(1j * numpy.outer(custom_times, evals - estimator.ref_eval)) @ true_amps
+    )
+    assert numpy.isclose(
+        estimator.get_expectation_value(custom_signal, times=custom_times), true_expectation_value
+    )
+
+    with pytest.raises(ValueError, match='Expected phase_function of length'):
+        estimator.get_expectation_value(custom_signal[:-1], times=custom_times)
+
+    with pytest.raises(ValueError, match='Expected phase_function of length'):
+        estimator.get_amplitudes(numpy.array([1.0, 2.0, 3.0]), safe=False)
+
+
 def test_phase_function_gen_raises_error():
     results = [0, 0]
     qubits = [cirq.GridQubit(0, 0), cirq.GridQubit(0, 1)]
