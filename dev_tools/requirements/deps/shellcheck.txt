@@ -1,1 +1,1 @@
-shellcheck-py~=0.11.0
+shellcheck-py~=0.12.0
