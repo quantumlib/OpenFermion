@@ -47,7 +47,7 @@ class AlgorithmParameters:
             self.logical_data_qubit_distance
         )
         distillation_area = self.factory_count * self.magic_state_factory.physical_qubit_footprint
-        rounds = int(self.toffoli_count / self.factory_count * self.magic_state_factory.rounds)
+        rounds = _compute_rounds(self)
         distillation_failure = self.magic_state_factory.failure_rate * self.toffoli_count
         data_failure = (
             self.proportion_of_bounding_box
@@ -63,6 +63,15 @@ class AlgorithmParameters:
             duration=rounds * self.surface_code_cycle_time,
             algorithm_failure_probability=min(1.0, data_failure + distillation_failure),
         )
+
+
+def _compute_rounds(params: AlgorithmParameters) -> int:
+    return int(params.toffoli_count / params.factory_count * params.magic_state_factory.rounds)
+
+
+def _spacetime_volume_microseconds(cost: CostEstimate) -> int:
+    """Return the spacetime volume in physical-qubit microseconds."""
+    return cost.physical_qubit_count * (cost.duration // datetime.timedelta.resolution)
 
 
 def _topological_error_per_unit_cell(code_distance: int, gate_err: float) -> float:
@@ -175,6 +184,9 @@ def cost_estimator(
     Produce best cost in terms of physical qubits and real run time based on
     number of toffoli, number of logical qubits, and physical error rate.
 
+    Candidates whose algorithm failure probability exceeds 0.1 or whose
+    duration exceeds ``datetime.timedelta.max`` are skipped. Returns
+    ``(None, None)`` if no feasible, representable candidate exists.
     """
     best_cost = None
     best_params = None
@@ -191,13 +203,13 @@ def cost_estimator(
                 routing_overhead_proportion=0.5,
                 proportion_of_bounding_box=portion_of_bounding_box,
             )
+            if _compute_rounds(params) > datetime.timedelta.max // params.surface_code_cycle_time:
+                continue
             cost = params.estimate_cost()
             if cost.algorithm_failure_probability > 0.1:
                 continue
-            if (
-                best_cost is None
-                or cost.physical_qubit_count * cost.duration
-                < best_cost.physical_qubit_count * best_cost.duration
+            if best_cost is None or (
+                _spacetime_volume_microseconds(cost) < _spacetime_volume_microseconds(best_cost)
             ):
                 best_cost = cost
                 best_params = params
