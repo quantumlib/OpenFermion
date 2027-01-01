@@ -12,6 +12,7 @@
 """Tests for quadratic_hamiltonian.py."""
 
 import unittest
+import warnings
 
 import numpy
 import scipy.sparse
@@ -133,6 +134,25 @@ class QuadraticHamiltonianTest(unittest.TestCase):
         # Test the ground energy
         energy = constant
         self.assertAlmostEqual(energy, self.npc_ground_energy)
+
+    def test_orbital_energies_non_negative(self):
+        """Test the deprecated orbital_energies method and its non_negative option."""
+        quad_ham = QuadraticHamiltonian(constant=1.7, hermitian_part=numpy.diag([-2.0, 0.0, 3.0]))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)
+            energies, constant = quad_ham.orbital_energies()
+            numpy.testing.assert_allclose(energies, [-2.0, 0.0, 3.0], atol=1e-12)
+            self.assertAlmostEqual(constant, 1.7)
+
+            energies, constant = quad_ham.orbital_energies(non_negative=True)
+            numpy.testing.assert_allclose(energies, [2.0, 0.0, 3.0], atol=1e-12)
+            self.assertAlmostEqual(constant, -0.3)
+            self.assertAlmostEqual(constant, quad_ham.ground_energy())
+
+            expected = self.quad_ham_npc.orbital_energies()
+            energies, constant = self.quad_ham_npc.orbital_energies(non_negative=True)
+            numpy.testing.assert_allclose(energies, expected[0])
+            self.assertAlmostEqual(constant, expected[1])
 
     def test_ground_energy(self):
         """Test getting the ground energy."""
