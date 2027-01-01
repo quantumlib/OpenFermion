@@ -446,6 +446,13 @@ class QuadraticHamiltonian(PolynomialTensor):
 
         orbital_energies, _, constant = self.diagonalizing_bogoliubov_transform()
 
+        if non_negative and self.conserves_particle_number:
+            # For a negative energy, swap creation and annihilation operators:
+            # e * b^dagger b = -e * b b^dagger + e.
+            negative = orbital_energies < 0
+            constant = constant + numpy.sum(orbital_energies[negative])
+            orbital_energies = numpy.abs(orbital_energies)
+
         return orbital_energies, constant
 
 
